@@ -1,0 +1,1024 @@
+package com.textexplorer.app.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.textexplorer.app.data.files.FileRepository
+import com.textexplorer.app.data.files.FileTypeDetector
+import com.textexplorer.app.data.files.LineEnding
+import com.textexplorer.app.data.files.StorageHelper
+import com.textexplorer.app.data.files.TextEncoding
+import com.textexplorer.app.data.model.BookmarkItem
+import com.textexplorer.app.data.model.ClipboardOperation
+import com.textexplorer.app.data.model.FileClipboard
+import com.textexplorer.app.data.model.FileEntry
+import com.textexplorer.app.data.model.FileFilter
+import com.textexplorer.app.data.model.RecentFileItem
+import com.textexplorer.app.data.model.SortOption
+import com.textexplorer.app.data.model.ThemeMode
+import com.textexplorer.app.data.prefs.AppPreferences
+import com.textexplorer.app.ui.editor.CursorPosition
+import com.textexplorer.app.ui.editor.TextEditorHelper
+import com.textexplorer.app.ui.editor.TextStats
+import com.textexplorer.app.ui.editor.UndoRedoManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class ExplorerUiState(
+    val hasStorageAccess: Boolean = false,
+    val rootPath: String = "",
+    val currentDirectory: String = "",
+    val canNavigateUp: Boolean = false,
+    val entries: List<FileEntry> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val showHidden: Boolean = true,
+    val sortOption: SortOption = SortOption.NAME_ASC,
+    val filter: FileFilter = FileFilter.ALL,
+    val searchQuery: String = "",
+    val isRecursiveSearch: Boolean = false,
+    val selectedPaths: Set<String> = emptySet(),
+    val clipboard: FileClipboard? = null,
+    val bookmarks: List<BookmarkItem> = emptyList(),
+    val recentFiles: List<RecentFileItem> = emptyList(),
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val pendingOpenConfirm: PendingOpenConfirm? = null
+)
+
+data class PendingOpenConfirm(
+    val entry: FileEntry,
+    val isBinaryWarning: Boolean,
+    val isLargeWarning: Boolean
+)
+
+data class EditorUiState(
+    val filePath: String?,
+    val externalUri: Uri?,
+    val fileName: String,
+    val isHidden: Boolean,
+    val canWrite: Boolean,
+    val value: TextFieldValue,
+    val originalText: String,
+    val originalEncoding: TextEncoding,
+    val originalLineEnding: LineEnding,
+    val encoding: TextEncoding,
+    val lineEnding: LineEnding,
+    val isSaving: Boolean = false,
+    val isLoading: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val fontSizeSp: Float = 14f,
+    val monospace: Boolean = true,
+    val wordWrap: Boolean = true,
+    val showLineNumbers: Boolean = true,
+    val showSymbolBar: Boolean = true,
+    val showFindBar: Boolean = false,
+    val findQuery: String = "",
+    val replaceQuery: String = "",
+    val matchCase: Boolean = false,
+    val matches: List<IntRange> = emptyList(),
+    val activeMatchIndex: Int = -1,
+    val cursorPosition: CursorPosition = CursorPosition(1, 1),
+    val stats: TextStats = TextStats(1, 0, 0),
+    val showDiscardDialog: Boolean = false
+) {
+    val isDirty: Boolean
+        get() = value.text != originalText ||
+            encoding != originalEncoding ||
+            lineEnding != originalLineEnding
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = AppPreferences(application)
+    private val undoManager = UndoRedoManager()
+
+    private val _explorerState = MutableStateFlow(
+        ExplorerUiState(
+            hasStorageAccess = StorageHelper.hasAllFilesAccess(application),
+            rootPath = StorageHelper.getPrimaryRoot().absolutePath,
+            currentDirectory = StorageHelper.resolveInitialDirectory(
+                application,
+                prefs.lastDirectory
+            ).absolutePath,
+            showHidden = prefs.showHiddenFiles,
+            sortOption = prefs.sortOption,
+            bookmarks = prefs.getBookmarks(),
+            recentFiles = prefs.getRecentFiles(),
+            themeMode = prefs.themeMode
+        )
+    )
+    val explorerState: StateFlow<ExplorerUiState> = _explorerState.asStateFlow()
+
+    private val _editorState = MutableStateFlow<EditorUiState?>(null)
+    val editorState: StateFlow<EditorUiState?> = _editorState.asStateFlow()
+
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private var loadJob: Job? = null
+
+    init {
+        loadCurrentDirectory()
+    }
+
+    fun refreshPermissionAndReload() {
+        val granted = StorageHelper.hasAllFilesAccess(getApplication())
+        val wasGranted = _explorerState.value.hasStorageAccess
+        _explorerState.update { it.copy(hasStorageAccess = granted) }
+        if (granted && !wasGranted) {
+            val primary = StorageHelper.getPrimaryRoot()
+            if (primary.exists() && primary.canRead()) {
+                openDirectory(primary.absolutePath)
+                return
+            }
+        }
+        loadCurrentDirectory()
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.themeMode = mode
+        _explorerState.update { it.copy(themeMode = mode) }
+    }
+
+    fun openDirectory(path: String) {
+        val target = File(path)
+        if (!target.exists() || !target.isDirectory) {
+            emitMessage("Папка недоступна: $path")
+            return
+        }
+        prefs.lastDirectory = target.absolutePath
+        _explorerState.update {
+            it.copy(
+                currentDirectory = target.absolutePath,
+                selectedPaths = emptySet(),
+                searchQuery = if (it.isRecursiveSearch) "" else it.searchQuery,
+                isRecursiveSearch = false,
+                errorMessage = null
+            )
+        }
+        loadCurrentDirectory()
+    }
+
+    fun navigateUp(): Boolean {
+        val current = File(_explorerState.value.currentDirectory)
+        val parent = current.parentFile ?: return false
+        if (!parent.canRead()) return false
+        openDirectory(parent.absolutePath)
+        return true
+    }
+
+    fun loadCurrentDirectory() {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            val state = _explorerState.value
+            val dir = File(state.currentDirectory)
+            val canUp = dir.parentFile?.canRead() == true
+            _explorerState.update {
+                it.copy(isLoading = true, canNavigateUp = canUp, errorMessage = null)
+            }
+
+            val result = withContext(Dispatchers.IO) {
+                if (state.isRecursiveSearch && state.searchQuery.isNotBlank()) {
+                    delay(180)
+                    FileRepository.searchRecursive(
+                        rootDirectory = dir,
+                        query = state.searchQuery,
+                        showHidden = state.showHidden
+                    )
+                } else {
+                    FileRepository.listDirectory(
+                        directory = dir,
+                        showHidden = state.showHidden,
+                        sortOption = state.sortOption,
+                        filter = state.filter,
+                        query = state.searchQuery
+                    )
+                }
+            }
+
+            result.fold(
+                onSuccess = { list ->
+                    _explorerState.update {
+                        it.copy(
+                            entries = list,
+                            isLoading = false,
+                            errorMessage = null,
+                            canNavigateUp = canUp
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _explorerState.update {
+                        it.copy(
+                            entries = emptyList(),
+                            isLoading = false,
+                            errorMessage = err.message ?: "Ошибка чтения папки",
+                            canNavigateUp = canUp
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun toggleShowHidden() {
+        val next = !_explorerState.value.showHidden
+        prefs.showHiddenFiles = next
+        _explorerState.update { it.copy(showHidden = next, selectedPaths = emptySet()) }
+        loadCurrentDirectory()
+    }
+
+    fun setSortOption(option: SortOption) {
+        prefs.sortOption = option
+        _explorerState.update { it.copy(sortOption = option) }
+        loadCurrentDirectory()
+    }
+
+    fun setFilter(filter: FileFilter) {
+        _explorerState.update { it.copy(filter = filter, selectedPaths = emptySet()) }
+        loadCurrentDirectory()
+    }
+
+    fun setSearchQuery(query: String) {
+        _explorerState.update { it.copy(searchQuery = query) }
+        loadCurrentDirectory()
+    }
+
+    fun toggleRecursiveSearch() {
+        _explorerState.update { it.copy(isRecursiveSearch = !it.isRecursiveSearch) }
+        if (_explorerState.value.searchQuery.isNotBlank()) {
+            loadCurrentDirectory()
+        }
+    }
+
+    fun toggleSelection(path: String) {
+        _explorerState.update { state ->
+            val next = if (path in state.selectedPaths) {
+                state.selectedPaths - path
+            } else {
+                state.selectedPaths + path
+            }
+            state.copy(selectedPaths = next)
+        }
+    }
+
+    fun selectAllVisible() {
+        _explorerState.update { state ->
+            state.copy(selectedPaths = state.entries.map { it.path }.toSet())
+        }
+    }
+
+    fun clearSelection() {
+        _explorerState.update { it.copy(selectedPaths = emptySet()) }
+    }
+
+    fun createNewFile(name: String, openAfterCreate: Boolean = true) {
+        viewModelScope.launch {
+            val dir = File(_explorerState.value.currentDirectory)
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.createFile(dir, name)
+            }
+            result.fold(
+                onSuccess = { created ->
+                    if (created.name.startsWith(".") && !_explorerState.value.showHidden) {
+                        prefs.showHiddenFiles = true
+                        _explorerState.update { it.copy(showHidden = true) }
+                    }
+                    loadCurrentDirectory()
+                    emitMessage("Создан файл «${created.name}»")
+                    if (openAfterCreate) {
+                        openFileInEditor(created.absolutePath)
+                    }
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка создания файла") }
+            )
+        }
+    }
+
+    fun createNewFolder(name: String) {
+        viewModelScope.launch {
+            val dir = File(_explorerState.value.currentDirectory)
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.createDirectory(dir, name)
+            }
+            result.fold(
+                onSuccess = { created ->
+                    if (created.name.startsWith(".") && !_explorerState.value.showHidden) {
+                        prefs.showHiddenFiles = true
+                        _explorerState.update { it.copy(showHidden = true) }
+                    }
+                    loadCurrentDirectory()
+                    emitMessage("Создана папка «${created.name}»")
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка создания папки") }
+            )
+        }
+    }
+
+    fun renameEntry(path: String, newName: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.renameEntry(File(path), newName)
+            }
+            result.fold(
+                onSuccess = { renamed ->
+                    _explorerState.update { it.copy(selectedPaths = emptySet()) }
+                    loadCurrentDirectory()
+                    emitMessage("Переименовано в «${renamed.name}»")
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка переименования") }
+            )
+        }
+    }
+
+    fun duplicateEntry(path: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.duplicateFile(File(path))
+            }
+            result.fold(
+                onSuccess = { copy ->
+                    loadCurrentDirectory()
+                    emitMessage("Создана копия «${copy.name}»")
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка копирования") }
+            )
+        }
+    }
+
+    fun deletePaths(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val files = paths.map { File(it) }
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.deleteEntries(files)
+            }
+            result.fold(
+                onSuccess = { count ->
+                    _explorerState.update { it.copy(selectedPaths = emptySet()) }
+                    loadCurrentDirectory()
+                    emitMessage("Удалено объектов: $count")
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка удаления") }
+            )
+        }
+    }
+
+    fun copyToClipboard(paths: Collection<String>, operation: ClipboardOperation) {
+        if (paths.isEmpty()) return
+        _explorerState.update {
+            it.copy(
+                clipboard = FileClipboard(paths.toList(), operation),
+                selectedPaths = emptySet()
+            )
+        }
+        val actionText = if (operation == ClipboardOperation.COPY) "Скопировано" else "Вырезано"
+        emitMessage("$actionText: ${paths.size}")
+    }
+
+    fun clearClipboard() {
+        _explorerState.update { it.copy(clipboard = null) }
+    }
+
+    fun pasteClipboard() {
+        val clip = _explorerState.value.clipboard ?: return
+        val destDir = File(_explorerState.value.currentDirectory)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.copyOrMove(
+                    sources = clip.sourcePaths.map { File(it) },
+                    destinationDir = destDir,
+                    operation = clip.operation
+                )
+            }
+            result.fold(
+                onSuccess = { count ->
+                    _explorerState.update {
+                        it.copy(
+                            clipboard = if (clip.operation == ClipboardOperation.MOVE) null else clip
+                        )
+                    }
+                    loadCurrentDirectory()
+                    emitMessage("Готово (объектов: $count)")
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка вставки") }
+            )
+        }
+    }
+
+    fun toggleCurrentDirectoryBookmark() {
+        val currentPath = _explorerState.value.currentDirectory
+        val existing = _explorerState.value.bookmarks
+        val updated = if (existing.any { it.path == currentPath }) {
+            existing.filterNot { it.path == currentPath }
+        } else {
+            val name = File(currentPath).name.ifBlank { currentPath }
+            existing + BookmarkItem(name = name, path = currentPath)
+        }
+        prefs.saveBookmarks(updated)
+        _explorerState.update { it.copy(bookmarks = updated) }
+    }
+
+    fun removeBookmark(path: String) {
+        val updated = _explorerState.value.bookmarks.filterNot { it.path == path }
+        prefs.saveBookmarks(updated)
+        _explorerState.update { it.copy(bookmarks = updated) }
+    }
+
+    fun clearRecentFiles() {
+        prefs.clearRecentFiles()
+        _explorerState.update { it.copy(recentFiles = emptyList()) }
+    }
+
+    fun onEntryClick(entry: FileEntry) {
+        if (_explorerState.value.selectedPaths.isNotEmpty()) {
+            toggleSelection(entry.path)
+            return
+        }
+        if (entry.isDirectory) {
+            openDirectory(entry.path)
+            return
+        }
+        val isLarge = entry.sizeBytes > FileRepository.MAX_RECOMMENDED_TEXT_BYTES
+        val isBinary = !entry.isLikelyText
+        if (isBinary || isLarge) {
+            _explorerState.update {
+                it.copy(
+                    pendingOpenConfirm = PendingOpenConfirm(
+                        entry = entry,
+                        isBinaryWarning = isBinary,
+                        isLargeWarning = isLarge
+                    )
+                )
+            }
+        } else {
+            openFileInEditor(entry.path)
+        }
+    }
+
+    fun dismissOpenConfirm() {
+        _explorerState.update { it.copy(pendingOpenConfirm = null) }
+    }
+
+    fun confirmPendingOpen() {
+        val entry = _explorerState.value.pendingOpenConfirm?.entry ?: return
+        _explorerState.update { it.copy(pendingOpenConfirm = null) }
+        openFileInEditor(entry.path)
+    }
+
+    fun openFileInEditor(path: String, forcedEncoding: TextEncoding? = null) {
+        viewModelScope.launch {
+            val file = File(path)
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.readTextFile(file, forcedEncoding)
+            }
+            result.fold(
+                onSuccess = { loaded ->
+                    undoManager.reset(loaded.text)
+                    prefs.recordRecentFile(loaded.name, loaded.path)
+                    _explorerState.update { it.copy(recentFiles = prefs.getRecentFiles()) }
+                    _editorState.value = buildEditorState(
+                        filePath = loaded.path,
+                        externalUri = null,
+                        fileName = loaded.name,
+                        isHidden = loaded.isHidden,
+                        canWrite = loaded.canWrite,
+                        text = loaded.text,
+                        encoding = loaded.encoding,
+                        lineEnding = loaded.lineEnding
+                    )
+                },
+                onFailure = { emitMessage(it.message ?: "Не удалось открыть файл") }
+            )
+        }
+    }
+
+    fun openExternalUri(uri: Uri) {
+        if (uri.scheme == "file" && uri.path != null) {
+            openFileInEditor(uri.path!!)
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                StorageHelper.readUriAsText(getApplication(), uri)
+            }
+            result.fold(
+                onSuccess = { (displayName, decoded) ->
+                    undoManager.reset(decoded.text)
+                    _editorState.value = buildEditorState(
+                        filePath = null,
+                        externalUri = uri,
+                        fileName = displayName,
+                        isHidden = displayName.startsWith("."),
+                        canWrite = true,
+                        text = decoded.text,
+                        encoding = decoded.encoding,
+                        lineEnding = decoded.lineEnding
+                    )
+                },
+                onFailure = { emitMessage(it.message ?: "Не удалось открыть внешний файл") }
+            )
+        }
+    }
+
+    private fun buildEditorState(
+        filePath: String?,
+        externalUri: Uri?,
+        fileName: String,
+        isHidden: Boolean,
+        canWrite: Boolean,
+        text: String,
+        encoding: TextEncoding,
+        lineEnding: LineEnding
+    ): EditorUiState {
+        return EditorUiState(
+            filePath = filePath,
+            externalUri = externalUri,
+            fileName = fileName,
+            isHidden = isHidden,
+            canWrite = canWrite,
+            value = TextFieldValue(text, TextRange(0)),
+            originalText = text,
+            originalEncoding = encoding,
+            originalLineEnding = lineEnding,
+            encoding = encoding,
+            lineEnding = lineEnding,
+            canUndo = undoManager.canUndo,
+            canRedo = undoManager.canRedo,
+            fontSizeSp = prefs.editorFontSizeSp,
+            monospace = prefs.editorMonospace,
+            wordWrap = prefs.editorWordWrap,
+            showLineNumbers = prefs.editorLineNumbers,
+            showSymbolBar = prefs.editorShowSymbolBar,
+            cursorPosition = CursorPosition(1, 1),
+            stats = TextEditorHelper.computeStats(text)
+        )
+    }
+
+    fun onEditorValueChange(newValue: TextFieldValue) {
+        val current = _editorState.value ?: return
+        val textChanged = newValue.text != current.value.text
+        if (textChanged) {
+            undoManager.recordChange(
+                newText = newValue.text,
+                selectionStart = newValue.selection.start,
+                selectionEnd = newValue.selection.end
+            )
+        }
+        val cursorOffset = newValue.selection.end
+        val cursorPos = TextEditorHelper.computeCursorPosition(newValue.text, cursorOffset)
+        val stats = if (textChanged) TextEditorHelper.computeStats(newValue.text) else current.stats
+        val matches = if (current.showFindBar && textChanged && current.findQuery.isNotEmpty()) {
+            TextEditorHelper.findMatches(newValue.text, current.findQuery, current.matchCase)
+        } else {
+            current.matches
+        }
+        val activeIndex = if (matches.isEmpty()) -1 else current.activeMatchIndex.coerceIn(0, matches.lastIndex)
+
+        _editorState.value = current.copy(
+            value = newValue,
+            canUndo = undoManager.canUndo,
+            canRedo = undoManager.canRedo,
+            cursorPosition = cursorPos,
+            stats = stats,
+            matches = matches,
+            activeMatchIndex = activeIndex
+        )
+    }
+
+    fun undo() {
+        val current = _editorState.value ?: return
+        val snapshot = undoManager.undo() ?: return
+        applySnapshot(current, snapshot)
+    }
+
+    fun redo() {
+        val current = _editorState.value ?: return
+        val snapshot = undoManager.redo() ?: return
+        applySnapshot(current, snapshot)
+    }
+
+    private fun applySnapshot(
+        current: EditorUiState,
+        snapshot: com.textexplorer.app.ui.editor.EditorSnapshot
+    ) {
+        val selection = TextRange(snapshot.selectionStart, snapshot.selectionEnd)
+        val cursorPos = TextEditorHelper.computeCursorPosition(snapshot.text, selection.end)
+        val matches = if (current.showFindBar && current.findQuery.isNotEmpty()) {
+            TextEditorHelper.findMatches(snapshot.text, current.findQuery, current.matchCase)
+        } else {
+            current.matches
+        }
+        _editorState.value = current.copy(
+            value = TextFieldValue(snapshot.text, selection),
+            canUndo = undoManager.canUndo,
+            canRedo = undoManager.canRedo,
+            cursorPosition = cursorPos,
+            stats = TextEditorHelper.computeStats(snapshot.text),
+            matches = matches,
+            activeMatchIndex = if (matches.isEmpty()) -1 else 0
+        )
+    }
+
+    fun insertSnippet(snippet: String) {
+        val current = _editorState.value ?: return
+        val text = current.value.text
+        val start = current.value.selection.min.coerceIn(0, text.length)
+        val end = current.value.selection.max.coerceIn(start, text.length)
+        val updated = buildString {
+            append(text, 0, start)
+            append(snippet)
+            append(text, end, text.length)
+        }
+        val newCursor = start + snippet.length
+        undoManager.recordChange(updated, newCursor, newCursor, forceNewStep = true)
+        val newValue = TextFieldValue(updated, TextRange(newCursor))
+        _editorState.value = current.copy(
+            value = newValue,
+            canUndo = undoManager.canUndo,
+            canRedo = undoManager.canRedo,
+            cursorPosition = TextEditorHelper.computeCursorPosition(updated, newCursor),
+            stats = TextEditorHelper.computeStats(updated)
+        )
+    }
+
+    fun saveEditorFile() {
+        val current = _editorState.value ?: return
+        viewModelScope.launch {
+            _editorState.update { it?.copy(isSaving = true) }
+            val result = withContext(Dispatchers.IO) {
+                when {
+                    current.filePath != null -> {
+                        FileRepository.writeTextFile(
+                            file = File(current.filePath),
+                            content = current.value.text,
+                            encoding = current.encoding,
+                            lineEnding = current.lineEnding
+                        )
+                    }
+                    current.externalUri != null -> {
+                        StorageHelper.writeTextToUri(
+                            context = getApplication(),
+                            uri = current.externalUri,
+                            content = current.value.text,
+                            encoding = current.encoding,
+                            lineEnding = current.lineEnding
+                        )
+                    }
+                    else -> Result.failure(IllegalStateException("Не указан путь для сохранения"))
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    _editorState.update { state ->
+                        state?.copy(
+                            isSaving = false,
+                            originalText = state.value.text,
+                            originalEncoding = state.encoding,
+                            originalLineEnding = state.lineEnding
+                        )
+                    }
+                    loadCurrentDirectory()
+                    emitMessage("Сохранено: ${current.fileName}")
+                },
+                onFailure = { err ->
+                    _editorState.update { it?.copy(isSaving = false) }
+                    emitMessage(err.message ?: "Ошибка сохранения")
+                }
+            )
+        }
+    }
+
+    fun saveEditorFileAs(newFileName: String) {
+        val current = _editorState.value ?: return
+        val validationError = FileRepository.validateEntryName(newFileName)
+        if (validationError != null) {
+            emitMessage(validationError)
+            return
+        }
+        val trimmed = newFileName.trim()
+        val parentDir = current.filePath?.let { File(it).parentFile }
+            ?: File(_explorerState.value.currentDirectory)
+        val target = File(parentDir, trimmed)
+
+        viewModelScope.launch {
+            _editorState.update { it?.copy(isSaving = true) }
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.writeTextFile(
+                    file = target,
+                    content = current.value.text,
+                    encoding = current.encoding,
+                    lineEnding = current.lineEnding
+                )
+            }
+            result.fold(
+                onSuccess = {
+                    prefs.recordRecentFile(target.name, target.absolutePath)
+                    _explorerState.update { it.copy(recentFiles = prefs.getRecentFiles()) }
+                    _editorState.update { state ->
+                        state?.copy(
+                            filePath = target.absolutePath,
+                            externalUri = null,
+                            fileName = target.name,
+                            isHidden = target.name.startsWith("."),
+                            canWrite = true,
+                            isSaving = false,
+                            originalText = state.value.text,
+                            originalEncoding = state.encoding,
+                            originalLineEnding = state.lineEnding
+                        )
+                    }
+                    loadCurrentDirectory()
+                    emitMessage("Сохранено как «${target.name}»")
+                },
+                onFailure = { err ->
+                    _editorState.update { it?.copy(isSaving = false) }
+                    emitMessage(err.message ?: "Ошибка сохранения")
+                }
+            )
+        }
+    }
+
+    fun reloadEditorWithEncoding(encoding: TextEncoding) {
+        val current = _editorState.value ?: return
+        if (current.filePath != null) {
+            openFileInEditor(current.filePath, forcedEncoding = encoding)
+        } else if (current.externalUri != null) {
+            viewModelScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    StorageHelper.readUriAsText(getApplication(), current.externalUri, encoding)
+                }
+                result.fold(
+                    onSuccess = { (_, decoded) ->
+                        undoManager.reset(decoded.text)
+                        _editorState.update { state ->
+                            state?.copy(
+                                value = TextFieldValue(decoded.text, TextRange(0)),
+                                originalText = decoded.text,
+                                originalEncoding = decoded.encoding,
+                                originalLineEnding = decoded.lineEnding,
+                                encoding = decoded.encoding,
+                                lineEnding = decoded.lineEnding,
+                                canUndo = false,
+                                canRedo = false,
+                                cursorPosition = CursorPosition(1, 1),
+                                stats = TextEditorHelper.computeStats(decoded.text)
+                            )
+                        }
+                    },
+                    onFailure = { emitMessage(it.message ?: "Ошибка смены кодировки") }
+                )
+            }
+        }
+    }
+
+    fun setTargetEncoding(encoding: TextEncoding) {
+        _editorState.update { it?.copy(encoding = encoding) }
+    }
+
+    fun setTargetLineEnding(lineEnding: LineEnding) {
+        _editorState.update { it?.copy(lineEnding = lineEnding) }
+    }
+
+    fun adjustFontSize(deltaSp: Float) {
+        val current = _editorState.value ?: return
+        val updated = (current.fontSizeSp + deltaSp).coerceIn(11f, 24f)
+        prefs.editorFontSizeSp = updated
+        _editorState.value = current.copy(fontSizeSp = updated)
+    }
+
+    fun toggleMonospace() {
+        val current = _editorState.value ?: return
+        val next = !current.monospace
+        prefs.editorMonospace = next
+        _editorState.value = current.copy(monospace = next)
+    }
+
+    fun toggleWordWrap() {
+        val current = _editorState.value ?: return
+        val next = !current.wordWrap
+        prefs.editorWordWrap = next
+        _editorState.value = current.copy(wordWrap = next)
+    }
+
+    fun toggleLineNumbers() {
+        val current = _editorState.value ?: return
+        val next = !current.showLineNumbers
+        prefs.editorLineNumbers = next
+        _editorState.value = current.copy(showLineNumbers = next)
+    }
+
+    fun toggleSymbolBar() {
+        val current = _editorState.value ?: return
+        val next = !current.showSymbolBar
+        prefs.editorShowSymbolBar = next
+        _editorState.value = current.copy(showSymbolBar = next)
+    }
+
+    fun toggleFindBar() {
+        val current = _editorState.value ?: return
+        val next = !current.showFindBar
+        val matches = if (next && current.findQuery.isNotEmpty()) {
+            TextEditorHelper.findMatches(current.value.text, current.findQuery, current.matchCase)
+        } else {
+            emptyList()
+        }
+        _editorState.value = current.copy(
+            showFindBar = next,
+            matches = matches,
+            activeMatchIndex = if (matches.isEmpty()) -1 else 0
+        )
+    }
+
+    fun onFindQueryChange(query: String) {
+        val current = _editorState.value ?: return
+        val matches = TextEditorHelper.findMatches(current.value.text, query, current.matchCase)
+        val updatedState = current.copy(
+            findQuery = query,
+            matches = matches,
+            activeMatchIndex = if (matches.isEmpty()) -1 else 0
+        )
+        _editorState.value = if (matches.isNotEmpty()) {
+            selectMatch(updatedState, 0)
+        } else {
+            updatedState
+        }
+    }
+
+    fun onReplaceQueryChange(query: String) {
+        _editorState.update { it?.copy(replaceQuery = query) }
+    }
+
+    fun toggleMatchCase() {
+        val current = _editorState.value ?: return
+        val nextMatchCase = !current.matchCase
+        val matches = TextEditorHelper.findMatches(current.value.text, current.findQuery, nextMatchCase)
+        val updatedState = current.copy(
+            matchCase = nextMatchCase,
+            matches = matches,
+            activeMatchIndex = if (matches.isEmpty()) -1 else 0
+        )
+        _editorState.value = if (matches.isNotEmpty()) {
+            selectMatch(updatedState, 0)
+        } else {
+            updatedState
+        }
+    }
+
+    fun nextMatch() {
+        val current = _editorState.value ?: return
+        if (current.matches.isEmpty()) return
+        val next = (current.activeMatchIndex + 1) % current.matches.size
+        _editorState.value = selectMatch(current, next)
+    }
+
+    fun prevMatch() {
+        val current = _editorState.value ?: return
+        if (current.matches.isEmpty()) return
+        val prev = if (current.activeMatchIndex <= 0) current.matches.lastIndex else current.activeMatchIndex - 1
+        _editorState.value = selectMatch(current, prev)
+    }
+
+    fun replaceCurrentMatch() {
+        val current = _editorState.value ?: return
+        val idx = current.activeMatchIndex
+        if (idx !in current.matches.indices) return
+        val targetRange = current.matches[idx]
+        val (newText, newCursor) = TextEditorHelper.replaceRange(
+            current.value.text,
+            targetRange,
+            current.replaceQuery
+        )
+        undoManager.recordChange(newText, newCursor, newCursor, forceNewStep = true)
+        val matches = TextEditorHelper.findMatches(newText, current.findQuery, current.matchCase)
+        val nextIdx = if (matches.isEmpty()) -1 else idx.coerceIn(0, matches.lastIndex)
+        val base = current.copy(
+            value = TextFieldValue(newText, TextRange(newCursor)),
+            canUndo = undoManager.canUndo,
+            canRedo = undoManager.canRedo,
+            cursorPosition = TextEditorHelper.computeCursorPosition(newText, newCursor),
+            stats = TextEditorHelper.computeStats(newText),
+            matches = matches,
+            activeMatchIndex = nextIdx
+        )
+        _editorState.value = if (nextIdx >= 0) selectMatch(base, nextIdx) else base
+    }
+
+    fun replaceAllMatches() {
+        val current = _editorState.value ?: return
+        if (current.findQuery.isEmpty()) return
+        val (newText, count) = TextEditorHelper.replaceAll(
+            current.value.text,
+            current.findQuery,
+            current.replaceQuery,
+            current.matchCase
+        )
+        if (count == 0) {
+            emitMessage("Совпадений не найдено")
+            return
+        }
+        val cursor = current.value.selection.start.coerceIn(0, newText.length)
+        undoManager.recordChange(newText, cursor, cursor, forceNewStep = true)
+        _editorState.value = current.copy(
+            value = TextFieldValue(newText, TextRange(cursor)),
+            canUndo = undoManager.canUndo,
+            canRedo = undoManager.canRedo,
+            cursorPosition = TextEditorHelper.computeCursorPosition(newText, cursor),
+            stats = TextEditorHelper.computeStats(newText),
+            matches = emptyList(),
+            activeMatchIndex = -1
+        )
+        emitMessage("Заменено совпадений: $count")
+    }
+
+    private fun selectMatch(state: EditorUiState, matchIndex: Int): EditorUiState {
+        val range = state.matches[matchIndex]
+        val sel = TextRange(range.first, range.last + 1)
+        return state.copy(
+            value = state.value.copy(selection = sel),
+            activeMatchIndex = matchIndex,
+            cursorPosition = TextEditorHelper.computeCursorPosition(state.value.text, sel.end)
+        )
+    }
+
+    fun goToLine(lineNumber: Int) {
+        val current = _editorState.value ?: return
+        val offset = TextEditorHelper.computeOffsetForLine(current.value.text, lineNumber)
+        _editorState.value = current.copy(
+            value = current.value.copy(selection = TextRange(offset)),
+            cursorPosition = TextEditorHelper.computeCursorPosition(current.value.text, offset)
+        )
+    }
+
+    fun requestCloseEditor() {
+        val current = _editorState.value ?: return
+        if (current.isDirty) {
+            _editorState.value = current.copy(showDiscardDialog = true)
+        } else {
+            _editorState.value = null
+        }
+    }
+
+    fun dismissDiscardDialog() {
+        _editorState.update { it?.copy(showDiscardDialog = false) }
+    }
+
+    fun discardAndCloseEditor() {
+        _editorState.value = null
+    }
+
+    fun saveAndCloseEditor() {
+        val current = _editorState.value ?: return
+        viewModelScope.launch {
+            _editorState.update { it?.copy(isSaving = true, showDiscardDialog = false) }
+            val result = withContext(Dispatchers.IO) {
+                when {
+                    current.filePath != null -> FileRepository.writeTextFile(
+                        File(current.filePath),
+                        current.value.text,
+                        current.encoding,
+                        current.lineEnding
+                    )
+                    current.externalUri != null -> StorageHelper.writeTextToUri(
+                        getApplication(),
+                        current.externalUri,
+                        current.value.text,
+                        current.encoding,
+                        current.lineEnding
+                    )
+                    else -> Result.failure(IllegalStateException("Не указан путь"))
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    _editorState.value = null
+                    loadCurrentDirectory()
+                    emitMessage("Сохранено: ${current.fileName}")
+                },
+                onFailure = { err ->
+                    _editorState.update { it?.copy(isSaving = false) }
+                    emitMessage(err.message ?: "Ошибка сохранения")
+                }
+            )
+        }
+    }
+
+    private fun emitMessage(message: String) {
+        _events.tryEmit(message)
+    }
+}

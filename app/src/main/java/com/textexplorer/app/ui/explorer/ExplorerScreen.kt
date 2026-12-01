@@ -1,0 +1,1092 @@
+package com.textexplorer.app.ui.explorer
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.textexplorer.app.data.files.StorageHelper
+import com.textexplorer.app.data.model.ClipboardOperation
+import com.textexplorer.app.data.model.FileEntry
+import com.textexplorer.app.data.model.FileFilter
+import com.textexplorer.app.data.model.SortOption
+import com.textexplorer.app.data.model.ThemeMode
+import com.textexplorer.app.ui.ExplorerUiState
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExplorerScreen(
+    state: ExplorerUiState,
+    snackbarHostState: SnackbarHostState,
+    onRequestStorageAccess: () -> Unit,
+    onOpenDirectory: (String) -> Unit,
+    onNavigateUp: () -> Boolean,
+    onRefresh: () -> Unit,
+    onToggleShowHidden: () -> Unit,
+    onSetSortOption: (SortOption) -> Unit,
+    onSetFilter: (FileFilter) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleRecursiveSearch: () -> Unit,
+    onEntryClick: (FileEntry) -> Unit,
+    onOpenAsTextForce: (FileEntry) -> Unit,
+    onToggleSelection: (String) -> Unit,
+    onSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    onCreateFile: (String) -> Unit,
+    onCreateFolder: (String) -> Unit,
+    onRenameEntry: (String, String) -> Unit,
+    onDuplicateEntry: (String) -> Unit,
+    onDeletePaths: (Collection<String>) -> Unit,
+    onCopyToClipboard: (Collection<String>, ClipboardOperation) -> Unit,
+    onPasteClipboard: () -> Unit,
+    onClearClipboard: () -> Unit,
+    onToggleCurrentBookmark: () -> Unit,
+    onRemoveBookmark: (String) -> Unit,
+    onClearRecents: () -> Unit,
+    onOpenRecentFile: (String) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onOpenSystemDocumentPicker: () -> Unit,
+    onDismissOpenConfirm: () -> Unit,
+    onConfirmPendingOpen: () -> Unit,
+    onShowToast: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var showSearchBar by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showSortDialog by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+    var showBookmarksSheet by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
+
+    var createDialogIsFolder by remember { mutableStateOf<Boolean?>(null) }
+    var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var detailsTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var deleteTargets by remember { mutableStateOf<List<FileEntry>?>(null) }
+
+    val inSelectionMode = state.selectedPaths.isNotEmpty()
+
+    BackHandler(enabled = inSelectionMode || showSearchBar || fabExpanded || state.canNavigateUp) {
+        when {
+            fabExpanded -> fabExpanded = false
+            inSelectionMode -> onClearSelection()
+            showSearchBar -> {
+                showSearchBar = false
+                if (state.searchQuery.isNotEmpty()) onSearchQueryChange("")
+            }
+            else -> onNavigateUp()
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            if (inSelectionMode) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = onClearSelection) {
+                            Icon(Icons.Default.Close, contentDescription = "Снять выделение")
+                        }
+                    },
+                    title = {
+                        Text("Выбрано: ${state.selectedPaths.size}")
+                    },
+                    actions = {
+                        IconButton(onClick = onSelectAll) {
+                            Icon(Icons.Default.SelectAll, contentDescription = "Выделить все")
+                        }
+                        if (state.selectedPaths.size == 1) {
+                            val single = state.entries.firstOrNull { it.path == state.selectedPaths.first() }
+                            if (single != null) {
+                                IconButton(onClick = { renameTarget = single }) {
+                                    Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Переименовать")
+                                }
+                            }
+                        }
+                        IconButton(onClick = {
+                            onCopyToClipboard(state.selectedPaths, ClipboardOperation.COPY)
+                        }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Копировать")
+                        }
+                        IconButton(onClick = {
+                            onCopyToClipboard(state.selectedPaths, ClipboardOperation.MOVE)
+                        }) {
+                            Icon(Icons.Default.ContentCut, contentDescription = "Вырезать")
+                        }
+                        IconButton(onClick = {
+                            deleteTargets = state.entries.filter { it.path in state.selectedPaths }
+                        }) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "Удалить",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                )
+            } else {
+                val currentFolderName = remember(state.currentDirectory, state.rootPath) {
+                    if (state.currentDirectory == state.rootPath) {
+                        "Память"
+                    } else {
+                        File(state.currentDirectory).name.ifBlank { state.currentDirectory }
+                    }
+                }
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = currentFolderName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${state.entries.size} элем. • Скрытые: ${if (state.showHidden) "вкл" else "выкл"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = onToggleShowHidden) {
+                            Icon(
+                                imageVector = if (state.showHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = if (state.showHidden) "Скрыть скрытые файлы" else "Показать скрытые файлы",
+                                tint = if (state.showHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = {
+                            showSearchBar = !showSearchBar
+                            if (!showSearchBar && state.searchQuery.isNotEmpty()) {
+                                onSearchQueryChange("")
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Поиск",
+                                tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { showBookmarksSheet = true }) {
+                            Icon(Icons.Default.Bookmarks, contentDescription = "Закладки и недавние")
+                        }
+                        Box {
+                            IconButton(onClick = { showOverflowMenu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Меню")
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Сортировка (${state.sortOption.label})") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showSortDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Обновить") },
+                                    leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onRefresh()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Открыть через систему…") },
+                                    leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenSystemDocumentPicker()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Тема оформления") },
+                                    leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showThemeDialog = true
+                                    }
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+        },
+        floatingActionButton = {
+            if (!inSelectionMode) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AnimatedVisibility(visible = fabExpanded) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    tonalElevation = 3.dp
+                                ) {
+                                    Text(
+                                        text = "Новая папка",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                SmallFloatingActionButton(
+                                    onClick = {
+                                        fabExpanded = false
+                                        createDialogIsFolder = true
+                                    }
+                                ) {
+                                    Icon(Icons.Default.CreateNewFolder, contentDescription = "Новая папка")
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    tonalElevation = 3.dp
+                                ) {
+                                    Text(
+                                        text = "Новый файл",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                SmallFloatingActionButton(
+                                    onClick = {
+                                        fabExpanded = false
+                                        createDialogIsFolder = false
+                                    }
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = "Новый файл")
+                                }
+                            }
+                        }
+                    }
+                    FloatingActionButton(onClick = { fabExpanded = !fabExpanded }) {
+                        Icon(
+                            imageVector = if (fabExpanded) Icons.Default.Close else Icons.Default.Add,
+                            contentDescription = "Создать"
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (!state.hasStorageAccess) {
+                PermissionBanner(onGrantClick = onRequestStorageAccess)
+            }
+
+            AnimatedVisibility(visible = showSearchBar) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = state.searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        placeholder = { Text("Поиск по имени файла или папки…") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (state.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { onSearchQueryChange("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Очистить")
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = state.isRecursiveSearch,
+                            onClick = onToggleRecursiveSearch,
+                            label = { Text("Искать в подпапках") }
+                        )
+                    }
+                }
+            }
+
+            BreadcrumbBar(
+                currentDirectory = state.currentDirectory,
+                rootPath = state.rootPath,
+                canNavigateUp = state.canNavigateUp,
+                onNavigateUp = { onNavigateUp() },
+                onSelectDirectory = onOpenDirectory
+            )
+
+            FilterChipBar(
+                activeFilter = state.filter,
+                onSelectFilter = onSetFilter
+            )
+
+            if (state.clipboard != null) {
+                ClipboardBanner(
+                    count = state.clipboard.sourcePaths.size,
+                    operation = state.clipboard.operation,
+                    onPaste = onPasteClipboard,
+                    onCancel = onClearClipboard
+                )
+            }
+
+            HorizontalDivider()
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    state.isLoading -> {
+                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    }
+                    state.errorMessage != null -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = state.errorMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Button(onClick = onRefresh) {
+                                Text("Повторить")
+                            }
+                        }
+                    }
+                    state.entries.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (state.searchQuery.isNotBlank()) {
+                                    "Ничего не найдено по запросу «${state.searchQuery}»"
+                                } else {
+                                    "Папка пуста"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (!state.showHidden) {
+                                TextButton(onClick = onToggleShowHidden) {
+                                    Text("Показать скрытые файлы")
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 88.dp)
+                        ) {
+                            items(state.entries, key = { it.path }) { entry ->
+                                val isSelected = entry.path in state.selectedPaths
+                                FileEntryRow(
+                                    entry = entry,
+                                    isSelected = isSelected,
+                                    inSelectionMode = inSelectionMode,
+                                    showParentSubpath = state.isRecursiveSearch && state.searchQuery.isNotBlank(),
+                                    currentDir = state.currentDirectory,
+                                    onClick = { onEntryClick(entry) },
+                                    onLongClick = { onToggleSelection(entry.path) },
+                                    onOpenAsText = { onOpenAsTextForce(entry) },
+                                    onRename = { renameTarget = entry },
+                                    onDuplicate = { onDuplicateEntry(entry.path) },
+                                    onCopy = { onCopyToClipboard(listOf(entry.path), ClipboardOperation.COPY) },
+                                    onCut = { onCopyToClipboard(listOf(entry.path), ClipboardOperation.MOVE) },
+                                    onShare = {
+                                        StorageHelper.shareFile(context, File(entry.path))
+                                            .onFailure { onShowToast("Не удалось поделиться файлом") }
+                                    },
+                                    onCopyPath = {
+                                        StorageHelper.copyToClipboard(context, "Путь", entry.path)
+                                        onShowToast("Путь скопирован")
+                                    },
+                                    onDetails = { detailsTarget = entry },
+                                    onDelete = { deleteTargets = listOf(entry) }
+                                )
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    createDialogIsFolder?.let { isFolder ->
+        CreateEntryDialog(
+            isFolder = isFolder,
+            onDismiss = { createDialogIsFolder = null },
+            onConfirm = { name ->
+                createDialogIsFolder = null
+                if (isFolder) onCreateFolder(name) else onCreateFile(name)
+            }
+        )
+    }
+
+    renameTarget?.let { entry ->
+        RenameEntryDialog(
+            entry = entry,
+            onDismiss = { renameTarget = null },
+            onConfirm = { newName ->
+                renameTarget = null
+                onRenameEntry(entry.path, newName)
+            }
+        )
+    }
+
+    deleteTargets?.let { list ->
+        DeleteConfirmDialog(
+            entries = list,
+            onDismiss = { deleteTargets = null },
+            onConfirm = {
+                val paths = list.map { it.path }
+                deleteTargets = null
+                onDeletePaths(paths)
+            }
+        )
+    }
+
+    detailsTarget?.let { entry ->
+        EntryDetailsDialog(
+            entry = entry,
+            onDismiss = { detailsTarget = null },
+            onCopyPath = {
+                StorageHelper.copyToClipboard(context, "Путь", entry.path)
+                onShowToast("Путь скопирован")
+            },
+            onShare = if (!entry.isDirectory) {
+                {
+                    StorageHelper.shareFile(context, File(entry.path))
+                        .onFailure { onShowToast("Не удалось поделиться") }
+                }
+            } else {
+                null
+            }
+        )
+    }
+
+    state.pendingOpenConfirm?.let { pending ->
+        PendingOpenConfirmDialog(
+            pending = pending,
+            onDismiss = onDismissOpenConfirm,
+            onConfirm = onConfirmPendingOpen
+        )
+    }
+
+    if (showBookmarksSheet) {
+        BookmarksAndRecentsSheet(
+            currentDirectory = state.currentDirectory,
+            bookmarks = state.bookmarks,
+            recentFiles = state.recentFiles,
+            onDismiss = { showBookmarksSheet = false },
+            onSelectDirectory = onOpenDirectory,
+            onSelectRecentFile = onOpenRecentFile,
+            onToggleCurrentBookmark = onToggleCurrentBookmark,
+            onRemoveBookmark = onRemoveBookmark,
+            onClearRecents = onClearRecents
+        )
+    }
+
+    if (showSortDialog) {
+        SortOptionDialog(
+            current = state.sortOption,
+            onDismiss = { showSortDialog = false },
+            onSelect = {
+                showSortDialog = false
+                onSetSortOption(it)
+            }
+        )
+    }
+
+    if (showThemeDialog) {
+        ThemeModeDialog(
+            current = state.themeMode,
+            onDismiss = { showThemeDialog = false },
+            onSelect = {
+                showThemeDialog = false
+                onSetThemeMode(it)
+            }
+        )
+    }
+}
+
+@Composable
+private fun PermissionBanner(onGrantClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.LockOpen,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Нужен доступ ко всем файлам",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Text(
+                    text = "Для просмотра и редактирования всех папок и скрытых файлов (.env, .gitignore, .config).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            Button(onClick = onGrantClick) {
+                Text("Выдать")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreadcrumbBar(
+    currentDirectory: String,
+    rootPath: String,
+    canNavigateUp: Boolean,
+    onNavigateUp: () -> Unit,
+    onSelectDirectory: (String) -> Unit
+) {
+    val crumbs = remember(currentDirectory, rootPath) {
+        StorageHelper.buildBreadcrumbs(File(currentDirectory), File(rootPath))
+    }
+    val scrollState = rememberScrollState()
+    LaunchedEffect(currentDirectory) {
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(
+            onClick = onNavigateUp,
+            enabled = canNavigateUp,
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(Icons.Default.ArrowUpward, contentDescription = "Вверх", modifier = Modifier.size(18.dp))
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(scrollState),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            crumbs.forEachIndexed { index, (label, file) ->
+                if (index > 0) {
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                val isLast = index == crumbs.lastIndex
+                TextButton(
+                    onClick = { if (!isLast) onSelectDirectory(file.absolutePath) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = label,
+                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChipBar(
+    activeFilter: FileFilter,
+    onSelectFilter: (FileFilter) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FileFilter.entries.forEach { filter ->
+            FilterChip(
+                selected = activeFilter == filter,
+                onClick = { onSelectFilter(filter) },
+                label = { Text(filter.label) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ClipboardBanner(
+    count: Int,
+    operation: ClipboardOperation,
+    onPaste: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val label = if (operation == ClipboardOperation.COPY) "Копировать" else "Переместить"
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "$label ($count)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onCancel) {
+                    Text("Отмена")
+                }
+                Button(onClick = onPaste) {
+                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Вставить")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileEntryRow(
+    entry: FileEntry,
+    isSelected: Boolean,
+    inSelectionMode: Boolean,
+    showParentSubpath: Boolean,
+    currentDir: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onOpenAsText: () -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onCopy: () -> Unit,
+    onCut: () -> Unit,
+    onShare: () -> Unit,
+    onCopyPath: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val rowBackground = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+
+    val icon = when {
+        entry.isDirectory -> Icons.Default.Folder
+        entry.extension in setOf("kt", "kts", "java", "py", "js", "ts", "json", "xml", "yaml", "yml", "sh", "html", "css", "c", "cpp", "rs", "go") -> Icons.Default.Code
+        entry.isLikelyText -> Icons.Default.Description
+        else -> Icons.AutoMirrored.Filled.InsertDriveFile
+    }
+
+    val iconTint = when {
+        entry.isDirectory -> MaterialTheme.colorScheme.primary
+        entry.isLikelyText -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(rowBackground)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconTint.copy(alpha = if (entry.isHidden) 0.08f else 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Выбрано",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.alpha(if (entry.isHidden) 0.72f else 1f)
+                )
+            }
+        }
+
+        Spacer(Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = entry.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (entry.isDirectory) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .alpha(if (entry.isHidden) 0.8f else 1f)
+                )
+                if (entry.isHidden) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = "скрытый",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                if (!entry.canWrite) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = "RO",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+
+            val meta = buildString {
+                if (entry.isDirectory) {
+                    append(entry.itemCount?.let { "$it элем." } ?: "Папка")
+                } else {
+                    append(StorageHelper.formatSize(entry.sizeBytes))
+                }
+                append(" • ")
+                append(StorageHelper.formatDateTime(entry.lastModifiedMs))
+            }
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (showParentSubpath) {
+                val rel = entry.path.removePrefix(currentDir).trimStart('/')
+                if (rel != entry.name) {
+                    Text(
+                        text = rel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        if (!inSelectionMode) {
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = "Действия",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    if (!entry.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text("Открыть как текст") },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenAsText()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Переименовать") },
+                        onClick = {
+                            menuExpanded = false
+                            onRename()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Дублировать") },
+                        onClick = {
+                            menuExpanded = false
+                            onDuplicate()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Копировать") },
+                        onClick = {
+                            menuExpanded = false
+                            onCopy()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Вырезать") },
+                        onClick = {
+                            menuExpanded = false
+                            onCut()
+                        }
+                    )
+                    if (!entry.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text("Поделиться") },
+                            onClick = {
+                                menuExpanded = false
+                                onShare()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Копировать путь") },
+                        onClick = {
+                            menuExpanded = false
+                            onCopyPath()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Свойства") },
+                        onClick = {
+                            menuExpanded = false
+                            onDetails()
+                        }
+                    )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SortOptionDialog(
+    current: SortOption,
+    onDismiss: () -> Unit,
+    onSelect: (SortOption) -> Unit
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Сортировка") },
+        text = {
+            Column {
+                SortOption.entries.forEach { option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = { onSelect(option) })
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = option == current, onClick = { onSelect(option) })
+                        Spacer(Modifier.width(8.dp))
+                        Text(option.label)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        }
+    )
+}
+
+@Composable
+private fun ThemeModeDialog(
+    current: ThemeMode,
+    onDismiss: () -> Unit,
+    onSelect: (ThemeMode) -> Unit
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Тема оформления") },
+        text = {
+            Column {
+                ThemeMode.entries.forEach { mode ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = { onSelect(mode) })
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = mode == current, onClick = { onSelect(mode) })
+                        Spacer(Modifier.width(8.dp))
+                        Text(mode.label)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        }
+    )
+}

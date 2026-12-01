@@ -1,0 +1,59 @@
+package com.textexplorer.app.data.model
+
+enum class SortOption(val label: String) {
+    NAME_ASC("Имя (А–Я)"),
+    NAME_DESC("Имя (Я–А)"),
+    MODIFIED_DESC("Сначала новые"),
+    MODIFIED_ASC("Сначала старые"),
+    SIZE_DESC("Размер (убыв.)"),
+    SIZE_ASC("Размер (возр.)"),
+    TYPE_ASC("Тип файла")
+}
+
+enum class FileFilter(val label: String) {
+    ALL("Все"),
+    DIRECTORIES("Папки"),
+    TEXT_FILES("Текстовые"),
+    HIDDEN_ONLY("Скрытые")
+}
+
+enum class ClipboardOperation {
+    COPY,
+    MOVE
+}
+
+data class FileEntry(
+    val path: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val isHidden: Boolean,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val canRead: Boolean,
+    val canWrite: Boolean,
+    val extension: String,
+    val isLikelyText: Boolean,
+    val itemCount: Int? = null
+)
+
+data class FileClipboard(
+    val sourcePaths: List<String>,
+    val operation: ClipboardOperation
+)
+
+data class BookmarkItem(
+    val name: String,
+    val path: String
+)
+
+data class RecentFileItem(
+    val name: String,
+    val path: String,
+    val lastOpenedMs: Long
+)
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("Системная"),
+    LIGHT("Светлая"),
+    DARK("Тёмная")
+}
