@@ -339,14 +339,62 @@ object StorageHelper {
             "${context.packageName}.fileprovider",
             file
         )
-        val mime = if (FileTypeDetector.isLikelyTextFile(file)) "text/plain" else "*/*"
+        val mime = resolveMimeType(file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, file.name)
+            clipData = ClipData.newRawUri(file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(intent, "Поделиться файлом")
-        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val chooser = Intent.createChooser(intent, "Поделиться / Отправить")
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(chooser)
+    }
+
+    fun shareFiles(context: Context, files: List<File>): Result<Unit> = runCatching {
+        val regularFiles = files.filter { it.exists() && it.isFile }
+        if (regularFiles.isEmpty()) {
+            throw IllegalArgumentException("Выберите хотя бы один файл для отправки")
+        }
+        if (regularFiles.size == 1) {
+            return shareFile(context, regularFiles.first())
+        }
+
+        val authority = "${context.packageName}.fileprovider"
+        val uris = ArrayList<Uri>(regularFiles.size)
+        val mimes = mutableSetOf<String>()
+        var clip: ClipData? = null
+
+        for (file in regularFiles) {
+            val uri = FileProvider.getUriForFile(context, authority, file)
+            uris.add(uri)
+            mimes.add(resolveMimeType(file))
+            if (clip == null) {
+                clip = ClipData.newRawUri(file.name, uri)
+            } else {
+                clip.addItem(ClipData.Item(uri))
+            }
+        }
+
+        val commonMime = when {
+            mimes.size == 1 -> mimes.first()
+            mimes.all { it.startsWith("image/") } -> "image/*"
+            mimes.all { it.startsWith("video/") } -> "video/*"
+            mimes.all { it.startsWith("audio/") } -> "audio/*"
+            mimes.all { it.startsWith("text/") } -> "text/plain"
+            else -> "*/*"
+        }
+
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = commonMime
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_SUBJECT, "${regularFiles.size} файлов")
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Отправить файлы (${regularFiles.size})")
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(chooser)
     }
 

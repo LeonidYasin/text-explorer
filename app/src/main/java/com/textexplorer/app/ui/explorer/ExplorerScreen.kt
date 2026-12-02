@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Unarchive
@@ -233,38 +234,92 @@ fun ExplorerScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = onSelectAll) {
-                            Icon(Icons.Default.SelectAll, contentDescription = "Выделить все")
-                        }
-                        if (state.selectedPaths.size == 1) {
-                            val single = state.entries.firstOrNull { it.path == state.selectedPaths.first() }
-                            if (single != null) {
-                                IconButton(onClick = { renameTarget = single }) {
-                                    Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Переименовать")
-                                }
+                        val hasSelectedFiles = selectedEntries.any { !it.isDirectory }
+                        var showSelectionMore by remember { mutableStateOf(false) }
+
+                        if (hasSelectedFiles) {
+                            IconButton(
+                                onClick = {
+                                    val filesToShare = selectedEntries
+                                        .filter { !it.isDirectory }
+                                        .map { File(it.path) }
+                                    StorageHelper.shareFiles(context, filesToShare)
+                                        .onFailure { onShowToast(it.message ?: "Не удалось отправить файлы") }
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = "Поделиться / Отправить")
                             }
                         }
-                        IconButton(onClick = { zipTargets = state.selectedPaths.toList() }) {
-                            Icon(Icons.Default.FolderZip, contentDescription = "Сжать в ZIP")
-                        }
-                        IconButton(onClick = {
-                            onCopyToClipboard(state.selectedPaths, ClipboardOperation.COPY)
-                        }) {
+                        IconButton(
+                            onClick = {
+                                onCopyToClipboard(state.selectedPaths, ClipboardOperation.COPY)
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Копировать")
                         }
-                        IconButton(onClick = {
-                            onCopyToClipboard(state.selectedPaths, ClipboardOperation.MOVE)
-                        }) {
+                        IconButton(
+                            onClick = {
+                                onCopyToClipboard(state.selectedPaths, ClipboardOperation.MOVE)
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
                             Icon(Icons.Default.ContentCut, contentDescription = "Вырезать")
                         }
-                        IconButton(onClick = {
-                            deleteTargets = state.entries.filter { it.path in state.selectedPaths }
-                        }) {
+                        IconButton(
+                            onClick = {
+                                deleteTargets = selectedEntries
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
                             Icon(
                                 Icons.Default.Delete,
                                 contentDescription = "Удалить",
                                 tint = MaterialTheme.colorScheme.error
                             )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showSelectionMore = true },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Ещё действия")
+                            }
+                            DropdownMenu(
+                                expanded = showSelectionMore,
+                                onDismissRequest = { showSelectionMore = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Выделить все") },
+                                    leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null) },
+                                    onClick = {
+                                        showSelectionMore = false
+                                        onSelectAll()
+                                    }
+                                )
+                                if (state.selectedPaths.size == 1) {
+                                    val single = selectedEntries.firstOrNull()
+                                    if (single != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Переименовать") },
+                                            leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+                                            onClick = {
+                                                showSelectionMore = false
+                                                renameTarget = single
+                                            }
+                                        )
+                                    }
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Сжать в ZIP") },
+                                    leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                                    onClick = {
+                                        showSelectionMore = false
+                                        zipTargets = state.selectedPaths.toList()
+                                    }
+                                )
+                            }
                         }
                     }
                 )
@@ -805,6 +860,11 @@ fun ExplorerScreen(
             onOpenArchive = { onOpenArchive(pending.entry.path) },
             onExtractArchiveHere = { onExtractArchiveHere(pending.entry.path) },
             onOpenWithSystem = { chooser -> onOpenWithSystem(pending.entry.path, chooser) },
+            onShare = {
+                onDismissOpenConfirm()
+                StorageHelper.shareFile(context, File(pending.entry.path))
+                    .onFailure { onShowToast("Не удалось отправить файл") }
+            },
             onOpenAsText = onConfirmPendingOpen
         )
     }
@@ -890,7 +950,7 @@ fun ExplorerScreen(
         val versionName = remember(context) {
             runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull() ?: "1.4.0"
+            }.getOrNull() ?: "1.5.0"
         }
         AboutDialog(
             versionName = versionName,
@@ -1474,6 +1534,14 @@ private fun FileEntryRow(
                             }
                         }
                         DropdownMenuItem(
+                            text = { Text("Поделиться / Отправить") },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onShare()
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Открыть в приложении") },
                             leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
                             onClick = {
@@ -1533,15 +1601,6 @@ private fun FileEntryRow(
                             onCut()
                         }
                     )
-                    if (!entry.isDirectory) {
-                        DropdownMenuItem(
-                            text = { Text("Поделиться") },
-                            onClick = {
-                                menuExpanded = false
-                                onShare()
-                            }
-                        )
-                    }
                     DropdownMenuItem(
                         text = { Text("Копировать путь") },
                         onClick = {

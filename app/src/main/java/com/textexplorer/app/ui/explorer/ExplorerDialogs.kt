@@ -322,6 +322,7 @@ fun PendingOpenConfirmDialog(
     onOpenArchive: () -> Unit,
     onExtractArchiveHere: () -> Unit,
     onOpenWithSystem: (forceChooser: Boolean) -> Unit,
+    onShare: () -> Unit,
     onOpenAsText: () -> Unit
 ) {
     val entry = pending.entry
@@ -401,6 +402,13 @@ fun PendingOpenConfirmDialog(
                         Icon(Icons.Default.OpenInNew, contentDescription = null)
                     },
                     modifier = Modifier.clickable { onOpenWithSystem(true) }
+                )
+                ListItem(
+                    headlineContent = { Text("Поделиться / Отправить") },
+                    leadingContent = {
+                        Icon(Icons.Default.Share, contentDescription = null)
+                    },
+                    modifier = Modifier.clickable(onClick = onShare)
                 )
                 ListItem(
                     headlineContent = { Text("Открыть как текст") },
