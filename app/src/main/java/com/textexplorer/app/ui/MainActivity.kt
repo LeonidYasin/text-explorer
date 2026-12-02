@@ -224,6 +224,7 @@ class MainActivity : ComponentActivity() {
                             onExtractArchiveHere = { path -> viewModel.extractEntireArchive(path, null) },
                             onCreateZip = viewModel::createZipFromPaths,
                             onRequestFolderStats = viewModel::ensureFolderStats,
+                            onCalculateFolderSizes = viewModel::calculateAllVisibleFolderSizes,
                             onDismissOpenConfirm = viewModel::dismissOpenConfirm,
                             onConfirmPendingOpen = viewModel::confirmPendingOpen,
                             onShowToast = { msg ->

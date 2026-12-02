@@ -22,6 +22,7 @@ import com.textexplorer.app.data.model.FileFilter
 import com.textexplorer.app.data.model.FolderStats
 import com.textexplorer.app.data.model.RecentFileItem
 import com.textexplorer.app.data.model.SortOption
+import com.textexplorer.app.data.model.StorageVolumeInfo
 import com.textexplorer.app.data.model.ThemeMode
 import com.textexplorer.app.data.prefs.AppPreferences
 import com.textexplorer.app.data.shell.BuiltinResult
@@ -68,10 +69,15 @@ data class ExplorerUiState(
     val recentFiles: List<RecentFileItem> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val isTermuxInstalled: Boolean = false,
+    val storageVolumes: List<StorageVolumeInfo> = emptyList(),
+    val currentVolumeStats: Pair<Long, Long>? = null,
     val folderStatsCache: Map<String, FolderStats> = emptyMap(),
     val loadingFolderStatsPaths: Set<String> = emptySet(),
     val pendingOpenConfirm: PendingOpenConfirm? = null
-)
+) {
+    val isStorageRootsView: Boolean
+        get() = currentDirectory == StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH
+}
 
 data class PendingOpenConfirm(
     val entry: FileEntry,
@@ -206,6 +212,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val actionEvents: SharedFlow<UiActionEvent> = _actionEvents.asSharedFlow()
 
     private var loadJob: Job? = null
+    private var folderSizingJob: Job? = null
 
     init {
         loadCurrentDirectory()
@@ -238,6 +245,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openDirectory(path: String) {
+        if (path == StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH) {
+            folderSizingJob?.cancel()
+            _explorerState.update {
+                it.copy(
+                    currentDirectory = StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH,
+                    selectedPaths = emptySet(),
+                    searchQuery = "",
+                    isRecursiveSearch = false,
+                    errorMessage = null
+                )
+            }
+            loadCurrentDirectory()
+            return
+        }
         val target = File(path)
         if (!target.exists() || !target.isDirectory) {
             emitMessage("Папка недоступна: $path")
@@ -257,25 +278,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun navigateUp(): Boolean {
-        val current = File(_explorerState.value.currentDirectory)
-        val parent = current.parentFile ?: return false
-        if (!parent.canRead()) return false
-        openDirectory(parent.absolutePath)
+        val state = _explorerState.value
+        if (state.isStorageRootsView) return false
+
+        val current = File(state.currentDirectory)
+        val atKnownVolumeRoot = state.storageVolumes.any { it.path == current.absolutePath } ||
+            current.absolutePath == state.rootPath
+        if (atKnownVolumeRoot) {
+            openDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH)
+            return true
+        }
+
+        val parent = current.parentFile
+        if (parent != null && parent.canRead()) {
+            openDirectory(parent.absolutePath)
+            return true
+        }
+
+        openDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH)
         return true
     }
 
     fun loadCurrentDirectory() {
         loadJob?.cancel()
+        folderSizingJob?.cancel()
         loadJob = viewModelScope.launch {
             val state = _explorerState.value
-            val dir = File(state.currentDirectory)
-            val canUp = dir.parentFile?.canRead() == true
-            _explorerState.update {
-                it.copy(isLoading = true, canNavigateUp = canUp, errorMessage = null)
+            if (state.isStorageRootsView) {
+                _explorerState.update {
+                    it.copy(isLoading = true, canNavigateUp = false, errorMessage = null)
+                }
+                val volumes = withContext(Dispatchers.IO) {
+                    StorageHelper.getStorageVolumes(getApplication())
+                }
+                _explorerState.update {
+                    it.copy(
+                        storageVolumes = volumes,
+                        entries = emptyList(),
+                        currentVolumeStats = null,
+                        isLoading = false,
+                        canNavigateUp = false,
+                        errorMessage = null
+                    )
+                }
+                return@launch
             }
 
-            val result = withContext(Dispatchers.IO) {
-                if (state.isRecursiveSearch && state.searchQuery.isNotBlank()) {
+            val dir = File(state.currentDirectory)
+            _explorerState.update {
+                it.copy(isLoading = true, canNavigateUp = true, errorMessage = null)
+            }
+
+            val folderSizeMap = state.folderStatsCache.mapValues { it.value.totalSizeBytes }
+            val resultPair = withContext(Dispatchers.IO) {
+                val volumes = if (state.storageVolumes.isEmpty()) {
+                    StorageHelper.getStorageVolumes(getApplication())
+                } else {
+                    state.storageVolumes
+                }
+                val diskStats = StorageHelper.readStatFs(dir.absolutePath)
+                val listResult = if (state.isRecursiveSearch && state.searchQuery.isNotBlank()) {
                     delay(180)
                     FileRepository.searchRecursive(
                         rootDirectory = dir,
@@ -288,33 +350,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         showHidden = state.showHidden,
                         sortOption = state.sortOption,
                         filter = state.filter,
-                        query = state.searchQuery
+                        query = state.searchQuery,
+                        folderSizes = folderSizeMap
                     )
                 }
+                Triple(volumes, diskStats, listResult)
             }
 
+            val (volumes, diskStats, result) = resultPair
             result.fold(
                 onSuccess = { list ->
                     _explorerState.update {
                         it.copy(
+                            storageVolumes = volumes,
+                            currentVolumeStats = diskStats,
                             entries = list,
                             isLoading = false,
                             errorMessage = null,
-                            canNavigateUp = canUp
+                            canNavigateUp = true
                         )
+                    }
+                    if (state.sortOption == SortOption.SIZE_DESC || state.sortOption == SortOption.SIZE_ASC) {
+                        computeVisibleFolderSizes(list)
                     }
                 },
                 onFailure = { err ->
                     _explorerState.update {
                         it.copy(
+                            storageVolumes = volumes,
+                            currentVolumeStats = diskStats,
                             entries = emptyList(),
                             isLoading = false,
                             errorMessage = err.message ?: "Ошибка чтения папки",
-                            canNavigateUp = canUp
+                            canNavigateUp = true
                         )
                     }
                 }
             )
+        }
+    }
+
+    fun calculateAllVisibleFolderSizes() {
+        val list = _explorerState.value.entries
+        if (list.any { it.isDirectory }) {
+            computeVisibleFolderSizes(list)
+        }
+    }
+
+    private fun computeVisibleFolderSizes(entries: List<FileEntry>) {
+        val dirsToMeasure = entries.filter { it.isDirectory && it.canRead }
+        if (dirsToMeasure.isEmpty()) return
+
+        folderSizingJob?.cancel()
+        folderSizingJob = viewModelScope.launch {
+            val missing = dirsToMeasure.filter { it.path !in _explorerState.value.folderStatsCache }
+            if (missing.isEmpty()) {
+                resortWithCachedFolderSizes()
+                return@launch
+            }
+            _explorerState.update { cur ->
+                cur.copy(loadingFolderStatsPaths = cur.loadingFolderStatsPaths + missing.map { it.path })
+            }
+            for (dirEntry in missing) {
+                val stats = withContext(Dispatchers.IO) {
+                    FileRepository.computeFolderStats(File(dirEntry.path)).getOrNull()
+                }
+                _explorerState.update { cur ->
+                    val newCache = if (stats != null) {
+                        cur.folderStatsCache + (dirEntry.path to stats)
+                    } else {
+                        cur.folderStatsCache
+                    }
+                    val sizeMap = newCache.mapValues { it.value.totalSizeBytes }
+                    val resorted = if (cur.sortOption == SortOption.SIZE_DESC || cur.sortOption == SortOption.SIZE_ASC) {
+                        FileRepository.sortEntries(cur.entries, cur.sortOption, sizeMap)
+                    } else {
+                        cur.entries
+                    }
+                    cur.copy(
+                        folderStatsCache = newCache,
+                        loadingFolderStatsPaths = cur.loadingFolderStatsPaths - dirEntry.path,
+                        entries = resorted
+                    )
+                }
+            }
+        }
+    }
+
+    private fun resortWithCachedFolderSizes() {
+        _explorerState.update { cur ->
+            val sizeMap = cur.folderStatsCache.mapValues { it.value.totalSizeBytes }
+            cur.copy(entries = FileRepository.sortEntries(cur.entries, cur.sortOption, sizeMap))
         }
     }
 

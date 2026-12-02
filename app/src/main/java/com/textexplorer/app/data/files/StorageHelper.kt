@@ -10,17 +10,132 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.textexplorer.app.data.model.StorageVolumeInfo
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 object StorageHelper {
+
+    const val STORAGE_ROOTS_VIRTUAL_PATH = "__STORAGE_ROOTS__"
+
+    fun getStorageVolumes(context: Context): List<StorageVolumeInfo> {
+        val result = mutableListOf<StorageVolumeInfo>()
+        val seenPaths = mutableSetOf<String>()
+
+        fun addVolume(
+            id: String,
+            title: String,
+            dir: File,
+            subtitle: String,
+            isPrimary: Boolean,
+            isRemovable: Boolean
+        ) {
+            if (!dir.exists() || !dir.isDirectory) return
+            val path = dir.absolutePath
+            if (!seenPaths.add(path)) return
+            val (total, free) = readStatFs(path) ?: (0L to 0L)
+            val used = (total - free).coerceAtLeast(0L)
+            result.add(
+                StorageVolumeInfo(
+                    id = id,
+                    title = title,
+                    path = path,
+                    subtitle = subtitle,
+                    totalBytes = total,
+                    freeBytes = free,
+                    usedBytes = used,
+                    isPrimary = isPrimary,
+                    isRemovable = isRemovable
+                )
+            )
+        }
+
+        val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && storageManager != null) {
+            for (vol in storageManager.storageVolumes) {
+                if (vol.state != Environment.MEDIA_MOUNTED && vol.state != Environment.MEDIA_MOUNTED_READ_ONLY) {
+                    continue
+                }
+                val dir = vol.directory ?: continue
+                val title = if (vol.isPrimary) {
+                    "Внутренняя память"
+                } else {
+                    vol.getDescription(context).ifBlank { dir.name }
+                }
+                addVolume(
+                    id = "vol_${dir.absolutePath}",
+                    title = title,
+                    dir = dir,
+                    subtitle = dir.absolutePath,
+                    isPrimary = vol.isPrimary,
+                    isRemovable = vol.isRemovable
+                )
+            }
+        }
+
+        val primary = getPrimaryRoot()
+        addVolume(
+            id = "primary_root",
+            title = "Внутренняя память",
+            dir = primary,
+            subtitle = primary.absolutePath,
+            isPrimary = true,
+            isRemovable = false
+        )
+
+        context.getExternalFilesDirs(null).filterNotNull().forEachIndexed { idx, appDir ->
+            val root = appDir.parentFile?.parentFile?.parentFile?.parentFile
+            if (root != null && root.exists() && root.canRead()) {
+                addVolume(
+                    id = "ext_$idx",
+                    title = if (idx == 0) "Внешняя память" else "Накопитель (${root.name})",
+                    dir = root,
+                    subtitle = root.absolutePath,
+                    isPrimary = idx == 0,
+                    isRemovable = idx > 0
+                )
+            }
+        }
+
+        addVolume(
+            id = "app_files",
+            title = "Данные приложения",
+            dir = context.filesDir,
+            subtitle = context.filesDir.absolutePath,
+            isPrimary = false,
+            isRemovable = false
+        )
+
+        val fsRoot = File("/")
+        if (fsRoot.canRead() && (fsRoot.listFiles()?.isNotEmpty() == true)) {
+            addVolume(
+                id = "fs_root",
+                title = "Корень системы (/)",
+                dir = fsRoot,
+                subtitle = "/",
+                isPrimary = false,
+                isRemovable = false
+            )
+        }
+
+        return result
+    }
+
+    fun readStatFs(path: String): Pair<Long, Long>? {
+        return runCatching {
+            val stat = StatFs(path)
+            stat.totalBytes to stat.availableBytes
+        }.getOrNull()
+    }
 
     fun hasAllFilesAccess(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -77,33 +192,50 @@ object StorageHelper {
         return context.filesDir
     }
 
-    fun buildBreadcrumbs(currentDir: File, rootDir: File): List<Pair<String, File>> {
+    fun buildBreadcrumbs(currentPathRaw: String, rootDir: File): List<Pair<String, String>> {
+        if (currentPathRaw == STORAGE_ROOTS_VIRTUAL_PATH) {
+            return listOf("Диски" to STORAGE_ROOTS_VIRTUAL_PATH)
+        }
+
         val rootPath = rootDir.absolutePath.trimEnd('/')
-        val currentPath = currentDir.absolutePath.trimEnd('/')
+        val currentPath = currentPathRaw.trimEnd('/')
 
         if (currentPath == rootPath || currentPath.isEmpty()) {
-            return listOf("Память" to rootDir)
+            return listOf(
+                "Диски" to STORAGE_ROOTS_VIRTUAL_PATH,
+                "Память" to rootDir.absolutePath
+            )
         }
 
         if (currentPath.startsWith("$rootPath/")) {
             val relative = currentPath.removePrefix("$rootPath/").split('/').filter { it.isNotEmpty() }
-            val result = mutableListOf("Память" to rootDir)
+            val result = mutableListOf(
+                "Диски" to STORAGE_ROOTS_VIRTUAL_PATH,
+                "Память" to rootDir.absolutePath
+            )
             var acc = rootDir
             for (segment in relative) {
                 acc = File(acc, segment)
-                result.add(segment to acc)
+                result.add(segment to acc.absolutePath)
             }
             return result
         }
 
-        // Generic fallback for paths outside primary root (e.g. /data/user/0/... or SD card)
         val parts = currentPath.split('/').filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return listOf("/" to File("/"))
-        val result = mutableListOf("/" to File("/"))
+        if (parts.isEmpty()) {
+            return listOf(
+                "Диски" to STORAGE_ROOTS_VIRTUAL_PATH,
+                "/" to "/"
+            )
+        }
+        val result = mutableListOf(
+            "Диски" to STORAGE_ROOTS_VIRTUAL_PATH,
+            "/" to "/"
+        )
         var acc = File("/")
         for (segment in parts) {
             acc = File(acc, segment)
-            result.add(segment to acc)
+            result.add(segment to acc.absolutePath)
         }
         return result
     }

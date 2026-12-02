@@ -154,4 +154,34 @@ class FileRepositoryTest {
         assertEquals(2, stats.fileCount)
         assertEquals(1, stats.folderCount)
     }
+
+    @Test
+    fun `sorts folders by computed content size`() {
+        val root = tempFolder.newFolder("sort_root")
+        val smallDir = File(root, "small_dir").apply { mkdir() }
+        val bigDir = File(root, "big_dir").apply { mkdir() }
+        val emptyDir = File(root, "empty_dir").apply { mkdir() }
+
+        File(smallDir, "s.bin").writeBytes(ByteArray(100))
+        File(bigDir, "b.bin").writeBytes(ByteArray(5000))
+
+        val folderSizes = mapOf(
+            smallDir.absolutePath to FileRepository.computeFolderStats(smallDir).getOrThrow().totalSizeBytes,
+            bigDir.absolutePath to FileRepository.computeFolderStats(bigDir).getOrThrow().totalSizeBytes,
+            emptyDir.absolutePath to FileRepository.computeFolderStats(emptyDir).getOrThrow().totalSizeBytes
+        )
+
+        val desc = FileRepository.listDirectory(
+            directory = root,
+            showHidden = true,
+            sortOption = SortOption.SIZE_DESC,
+            filter = FileFilter.ALL,
+            query = "",
+            folderSizes = folderSizes
+        ).getOrThrow()
+        assertEquals(listOf("big_dir", "small_dir", "empty_dir"), desc.map { it.name })
+
+        val asc = FileRepository.sortEntries(desc, SortOption.SIZE_ASC, folderSizes)
+        assertEquals(listOf("empty_dir", "small_dir", "big_dir"), asc.map { it.name })
+    }
 }

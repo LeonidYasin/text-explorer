@@ -65,7 +65,8 @@ object FileRepository {
         showHidden: Boolean,
         sortOption: SortOption,
         filter: FileFilter,
-        query: String
+        query: String,
+        folderSizes: Map<String, Long> = emptyMap()
     ): Result<List<FileEntry>> = runCatching {
         if (!directory.exists()) {
             throw IOException("Папка не найдена: ${directory.absolutePath}")
@@ -95,7 +96,7 @@ object FileRepository {
             .filter { entry ->
                 trimmedQuery.isEmpty() || entry.name.contains(trimmedQuery, ignoreCase = true)
             }
-            .sortedWith(entryComparator(sortOption))
+            .sortedWith(entryComparator(sortOption, folderSizes))
             .toList()
     }
 
@@ -368,7 +369,16 @@ object FileRepository {
         }
     }
 
-    private fun entryComparator(sortOption: SortOption): Comparator<FileEntry> {
+    fun sortEntries(
+        entries: List<FileEntry>,
+        sortOption: SortOption,
+        folderSizes: Map<String, Long> = emptyMap()
+    ): List<FileEntry> = entries.sortedWith(entryComparator(sortOption, folderSizes))
+
+    private fun entryComparator(
+        sortOption: SortOption,
+        folderSizes: Map<String, Long> = emptyMap()
+    ): Comparator<FileEntry> {
         val dirFirst = compareByDescending<FileEntry> { it.isDirectory }
         val secondary: Comparator<FileEntry> = when (sortOption) {
             SortOption.NAME_ASC -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -377,10 +387,12 @@ object FileRepository {
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             SortOption.MODIFIED_ASC -> compareBy<FileEntry> { it.lastModifiedMs }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            SortOption.SIZE_DESC -> compareByDescending<FileEntry> { it.sizeBytes }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            SortOption.SIZE_ASC -> compareBy<FileEntry> { it.sizeBytes }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            SortOption.SIZE_DESC -> compareByDescending<FileEntry> {
+                if (it.isDirectory) (folderSizes[it.path] ?: -1L) else it.sizeBytes
+            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            SortOption.SIZE_ASC -> compareBy<FileEntry> {
+                if (it.isDirectory) (folderSizes[it.path] ?: Long.MAX_VALUE) else it.sizeBytes
+            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             SortOption.TYPE_ASC -> compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.extension }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         }

@@ -51,10 +51,13 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Visibility
@@ -65,12 +68,14 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -103,6 +108,7 @@ import com.textexplorer.app.data.model.FileEntry
 import com.textexplorer.app.data.model.FileFilter
 import com.textexplorer.app.data.model.FolderStats
 import com.textexplorer.app.data.model.SortOption
+import com.textexplorer.app.data.model.StorageVolumeInfo
 import com.textexplorer.app.data.model.ThemeMode
 import com.textexplorer.app.ui.ExplorerUiState
 import java.io.File
@@ -150,6 +156,7 @@ fun ExplorerScreen(
     onExtractArchiveHere: (String) -> Unit,
     onCreateZip: (Collection<String>, String) -> Unit,
     onRequestFolderStats: (String) -> Unit,
+    onCalculateFolderSizes: () -> Unit,
     onDismissOpenConfirm: () -> Unit,
     onConfirmPendingOpen: () -> Unit,
     onShowToast: (String) -> Unit
@@ -252,12 +259,17 @@ fun ExplorerScreen(
                     }
                 )
             } else {
-                val currentFolderName = remember(state.currentDirectory, state.rootPath) {
-                    if (state.currentDirectory == state.rootPath) {
-                        "Память"
-                    } else {
-                        File(state.currentDirectory).name.ifBlank { state.currentDirectory }
+                val currentFolderName = remember(state.currentDirectory, state.rootPath, state.isStorageRootsView) {
+                    when {
+                        state.isStorageRootsView -> "Диски"
+                        state.currentDirectory == state.rootPath -> "Память"
+                        else -> File(state.currentDirectory).name.ifBlank { state.currentDirectory }
                     }
+                }
+                val subtitleText = if (state.isStorageRootsView) {
+                    "Накопителей: ${state.storageVolumes.size}"
+                } else {
+                    "${state.entries.size} эл. • ${if (state.showHidden) "скр. вкл" else "скр. выкл"}"
                 }
                 TopAppBar(
                     title = {
@@ -268,40 +280,57 @@ fun ExplorerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${state.entries.size} элем. • Скрытые: ${if (state.showHidden) "вкл" else "выкл"}",
+                                text = subtitleText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     },
                     actions = {
-                        IconButton(onClick = onToggleShowHidden) {
-                            Icon(
-                                imageVector = if (state.showHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                contentDescription = if (state.showHidden) "Скрыть скрытые файлы" else "Показать скрытые файлы",
-                                tint = if (state.showHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = {
-                            showSearchBar = !showSearchBar
-                            if (!showSearchBar && state.searchQuery.isNotEmpty()) {
-                                onSearchQueryChange("")
+                        if (!state.isStorageRootsView) {
+                            IconButton(
+                                onClick = onToggleShowHidden,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (state.showHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                    contentDescription = if (state.showHidden) "Скрыть скрытые файлы" else "Показать скрытые файлы",
+                                    tint = if (state.showHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        }) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "Поиск",
-                                tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = { onOpenTerminalHere(state.currentDirectory) }) {
-                            Icon(Icons.Default.Terminal, contentDescription = "Терминал здесь")
-                        }
-                        IconButton(onClick = { showBookmarksSheet = true }) {
-                            Icon(Icons.Default.Bookmarks, contentDescription = "Закладки и недавние")
+                            IconButton(
+                                onClick = {
+                                    showSearchBar = !showSearchBar
+                                    if (!showSearchBar && state.searchQuery.isNotEmpty()) {
+                                        onSearchQueryChange("")
+                                    }
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Поиск",
+                                    tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { onOpenTerminalHere(state.currentDirectory) },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Default.Terminal, contentDescription = "Терминал здесь")
+                            }
+                        } else {
+                            IconButton(onClick = onRefresh) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Обновить")
+                            }
                         }
                         Box {
-                            IconButton(onClick = { showOverflowMenu = true }) {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.size(40.dp)
+                            ) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Меню")
                             }
                             DropdownMenu(
@@ -309,32 +338,57 @@ fun ExplorerScreen(
                                 onDismissRequest = { showOverflowMenu = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Терминал в этой папке") },
-                                    leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
+                                    text = { Text("Закладки и недавние") },
+                                    leadingIcon = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
-                                        onOpenTerminalHere(state.currentDirectory)
+                                        showBookmarksSheet = true
                                     }
                                 )
-                                if (state.isTermuxInstalled) {
+                                if (!state.isStorageRootsView) {
                                     DropdownMenuItem(
-                                        text = { Text("Открыть папку в Termux") },
-                                        leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                                        text = { Text("Диски и память") },
+                                        leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null) },
                                         onClick = {
                                             showOverflowMenu = false
-                                            onOpenInTermux(state.currentDirectory)
+                                            onOpenDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Терминал в этой папке") },
+                                        leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onOpenTerminalHere(state.currentDirectory)
+                                        }
+                                    )
+                                    if (state.isTermuxInstalled) {
+                                        DropdownMenuItem(
+                                            text = { Text("Открыть папку в Termux") },
+                                            leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                onOpenInTermux(state.currentDirectory)
+                                            }
+                                        )
+                                    }
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Сортировка (${state.sortOption.label})") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showSortDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Подсчитать размеры папок") },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onCalculateFolderSizes()
                                         }
                                     )
                                 }
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text("Сортировка (${state.sortOption.label})") },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showSortDialog = true
-                                    }
-                                )
                                 DropdownMenuItem(
                                     text = { Text("Обновить") },
                                     leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
@@ -383,7 +437,7 @@ fun ExplorerScreen(
             }
         },
         floatingActionButton = {
-            if (!inSelectionMode) {
+            if (!inSelectionMode && !state.isStorageRootsView) {
                 Column(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -460,7 +514,7 @@ fun ExplorerScreen(
                 PermissionBanner(onGrantClick = onRequestStorageAccess)
             }
 
-            AnimatedVisibility(visible = showSearchBar) {
+            AnimatedVisibility(visible = showSearchBar && !state.isStorageRootsView) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -500,15 +554,46 @@ fun ExplorerScreen(
                 rootPath = state.rootPath,
                 canNavigateUp = state.canNavigateUp,
                 onNavigateUp = { onNavigateUp() },
-                onSelectDirectory = onOpenDirectory
+                onSelectDirectory = onOpenDirectory,
+                onOpenBookmarks = { showBookmarksSheet = true }
             )
 
-            FilterChipBar(
-                activeFilter = state.filter,
-                onSelectFilter = onSetFilter
-            )
+            if (!state.isStorageRootsView) {
+                FilterChipBar(
+                    activeFilter = state.filter,
+                    onSelectFilter = onSetFilter
+                )
 
-            if (state.clipboard != null) {
+                state.currentVolumeStats?.let { (totalBytes, freeBytes) ->
+                    if (totalBytes > 0L) {
+                        val usedBytes = (totalBytes - freeBytes).coerceAtLeast(0L)
+                        val pct = ((usedBytes * 100.0) / totalBytes).toInt().coerceIn(0, 100)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH) }
+                                .padding(horizontal = 14.dp, vertical = 3.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Свободно ${StorageHelper.formatSize(freeBytes)} из ${StorageHelper.formatSize(totalBytes)} • Занято $pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Диски ›",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.clipboard != null && !state.isStorageRootsView) {
                 ClipboardBanner(
                     count = state.clipboard.sourcePaths.size,
                     operation = state.clipboard.operation,
@@ -523,6 +608,12 @@ fun ExplorerScreen(
                 when {
                     state.isLoading -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    }
+                    state.isStorageRootsView -> {
+                        StorageVolumesList(
+                            volumes = state.storageVolumes,
+                            onSelectVolume = { vol -> onOpenDirectory(vol.path) }
+                        )
                     }
                     state.errorMessage != null -> {
                         Column(
@@ -811,10 +902,11 @@ private fun BreadcrumbBar(
     rootPath: String,
     canNavigateUp: Boolean,
     onNavigateUp: () -> Unit,
-    onSelectDirectory: (String) -> Unit
+    onSelectDirectory: (String) -> Unit,
+    onOpenBookmarks: () -> Unit
 ) {
     val crumbs = remember(currentDirectory, rootPath) {
-        StorageHelper.buildBreadcrumbs(File(currentDirectory), File(rootPath))
+        StorageHelper.buildBreadcrumbs(currentDirectory, File(rootPath))
     }
     val scrollState = rememberScrollState()
     LaunchedEffect(currentDirectory) {
@@ -840,7 +932,7 @@ private fun BreadcrumbBar(
                 .horizontalScroll(scrollState),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            crumbs.forEachIndexed { index, (label, file) ->
+            crumbs.forEachIndexed { index, (label, targetPath) ->
                 if (index > 0) {
                     Icon(
                         imageVector = Icons.Default.ChevronRight,
@@ -851,7 +943,7 @@ private fun BreadcrumbBar(
                 }
                 val isLast = index == crumbs.lastIndex
                 TextButton(
-                    onClick = { if (!isLast) onSelectDirectory(file.absolutePath) },
+                    onClick = { if (!isLast) onSelectDirectory(targetPath) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
@@ -859,6 +951,119 @@ private fun BreadcrumbBar(
                         fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+        IconButton(
+            onClick = onOpenBookmarks,
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(
+                Icons.Default.Bookmarks,
+                contentDescription = "Закладки и недавние",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun StorageVolumesList(
+    volumes: List<StorageVolumeInfo>,
+    onSelectVolume: (StorageVolumeInfo) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(volumes, key = { it.id }) { vol ->
+            val ratio = if (vol.totalBytes > 0L) {
+                (vol.usedBytes.toFloat() / vol.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val pct = (ratio * 100).toInt()
+            val icon = when {
+                vol.isPrimary -> Icons.Default.PhoneAndroid
+                vol.isRemovable -> Icons.Default.SdStorage
+                else -> Icons.Default.Storage
+            }
+
+            ElevatedCard(
+                onClick = { onSelectVolume(vol) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = vol.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = vol.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (vol.totalBytes > 0L) {
+                        LinearProgressIndicator(
+                            progress = { ratio },
+                            color = if (pct >= 90) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Всего: ${StorageHelper.formatSize(vol.totalBytes)}",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Text(
+                                text = "Занято: ${StorageHelper.formatSize(vol.usedBytes)} ($pct%)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Свободно: ${StorageHelper.formatSize(vol.freeBytes)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1067,6 +1272,13 @@ private fun FileEntryRow(
             val meta = buildString {
                 if (entry.isDirectory) {
                     append(entry.itemCount?.let { "$it элем." } ?: "Папка")
+                    when {
+                        folderStats != null -> {
+                            append(" • ")
+                            append(StorageHelper.formatSize(folderStats.totalSizeBytes))
+                        }
+                        isLoadingFolderStats -> append(" • подсчёт…")
+                    }
                 } else {
                     append(StorageHelper.formatSize(entry.sizeBytes))
                 }

@@ -45,6 +45,18 @@ data class FolderStats(
     val folderCount: Int
 )
 
+data class StorageVolumeInfo(
+    val id: String,
+    val title: String,
+    val path: String,
+    val subtitle: String,
+    val totalBytes: Long,
+    val freeBytes: Long,
+    val usedBytes: Long,
+    val isPrimary: Boolean,
+    val isRemovable: Boolean
+)
+
 data class FileClipboard(
     val sourcePaths: List<String>,
     val operation: ClipboardOperation
