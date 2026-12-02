@@ -6,6 +6,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.textexplorer.app.data.archive.ArchiveEntry
+import com.textexplorer.app.data.archive.ArchiveFolderItem
+import com.textexplorer.app.data.archive.ArchiveManager
 import com.textexplorer.app.data.files.FileRepository
 import com.textexplorer.app.data.files.FileTypeDetector
 import com.textexplorer.app.data.files.LineEnding
@@ -16,6 +19,7 @@ import com.textexplorer.app.data.model.ClipboardOperation
 import com.textexplorer.app.data.model.FileClipboard
 import com.textexplorer.app.data.model.FileEntry
 import com.textexplorer.app.data.model.FileFilter
+import com.textexplorer.app.data.model.FolderStats
 import com.textexplorer.app.data.model.RecentFileItem
 import com.textexplorer.app.data.model.SortOption
 import com.textexplorer.app.data.model.ThemeMode
@@ -64,6 +68,8 @@ data class ExplorerUiState(
     val recentFiles: List<RecentFileItem> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val isTermuxInstalled: Boolean = false,
+    val folderStatsCache: Map<String, FolderStats> = emptyMap(),
+    val loadingFolderStatsPaths: Set<String> = emptySet(),
     val pendingOpenConfirm: PendingOpenConfirm? = null
 )
 
@@ -119,6 +125,32 @@ data class TerminalUiState(
     val lastExitCode: Int? = null
 )
 
+data class ArchivePreviewState(
+    val entryPath: String,
+    val fileName: String,
+    val textContent: String,
+    val isBinary: Boolean,
+    val byteSize: Long
+)
+
+data class ArchiveViewerUiState(
+    val archivePath: String,
+    val archiveName: String,
+    val formatLabel: String,
+    val allEntries: List<ArchiveEntry> = emptyList(),
+    val currentFolder: String = "",
+    val visibleItems: List<ArchiveFolderItem> = emptyList(),
+    val searchQuery: String = "",
+    val selectedPaths: Set<String> = emptySet(),
+    val totalFileCount: Int = 0,
+    val totalUncompressedBytes: Long = 0L,
+    val isLoading: Boolean = true,
+    val isExtracting: Boolean = false,
+    val progressText: String? = null,
+    val errorMessage: String? = null,
+    val preview: ArchivePreviewState? = null
+)
+
 sealed interface UiActionEvent {
     data object RequestUnknownAppSourcesPermission : UiActionEvent
     data object RequestTermuxPermission : UiActionEvent
@@ -163,6 +195,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _terminalState = MutableStateFlow<TerminalUiState?>(null)
     val terminalState: StateFlow<TerminalUiState?> = _terminalState.asStateFlow()
+
+    private val _archiveState = MutableStateFlow<ArchiveViewerUiState?>(null)
+    val archiveState: StateFlow<ArchiveViewerUiState?> = _archiveState.asStateFlow()
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val events: SharedFlow<String> = _events.asSharedFlow()
@@ -1468,6 +1503,266 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         shellRunner.stopActiveProcess()
+    }
+
+    // --- Folder Content Size ---
+
+    fun ensureFolderStats(dirPath: String, forceRefresh: Boolean = false) {
+        val state = _explorerState.value
+        if (!forceRefresh && (dirPath in state.folderStatsCache || dirPath in state.loadingFolderStatsPaths)) {
+            return
+        }
+        _explorerState.update {
+            it.copy(loadingFolderStatsPaths = it.loadingFolderStatsPaths + dirPath)
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.computeFolderStats(File(dirPath))
+            }
+            _explorerState.update { cur ->
+                val updatedCache = result.getOrNull()?.let { stats ->
+                    cur.folderStatsCache + (dirPath to stats)
+                } ?: cur.folderStatsCache
+                cur.copy(
+                    folderStatsCache = updatedCache,
+                    loadingFolderStatsPaths = cur.loadingFolderStatsPaths - dirPath
+                )
+            }
+        }
+    }
+
+    // --- Archives (View, Extract All / Selective, Create ZIP) ---
+
+    fun openArchiveViewer(archivePath: String) {
+        _explorerState.update { it.copy(pendingOpenConfirm = null) }
+        val file = File(archivePath)
+        val format = ArchiveManager.detectFormat(file.name)
+        if (format == null) {
+            emitMessage("Формат архива не поддерживается")
+            return
+        }
+        _archiveState.value = ArchiveViewerUiState(
+            archivePath = file.absolutePath,
+            archiveName = file.name,
+            formatLabel = format.label,
+            isLoading = true
+        )
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ArchiveManager.listEntries(file)
+            }
+            result.fold(
+                onSuccess = { entries ->
+                    val filesOnly = entries.filter { !it.isDirectory }
+                    val totalSize = filesOnly.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                    val visible = ArchiveManager.listFolder(entries, "", "")
+                    _archiveState.update { cur ->
+                        cur?.copy(
+                            allEntries = entries,
+                            visibleItems = visible,
+                            totalFileCount = filesOnly.size,
+                            totalUncompressedBytes = totalSize,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _archiveState.update { cur ->
+                        cur?.copy(
+                            isLoading = false,
+                            errorMessage = err.message ?: "Не удалось прочитать архив"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun closeArchiveViewer() {
+        _archiveState.value = null
+    }
+
+    fun navigateArchiveFolder(folderPath: String) {
+        _archiveState.update { cur ->
+            if (cur == null) return@update null
+            val clean = if (folderPath.isBlank()) "" else ArchiveManager.normalizeArchivePath(folderPath)
+            val visible = ArchiveManager.listFolder(cur.allEntries, clean, cur.searchQuery)
+            cur.copy(
+                currentFolder = clean,
+                visibleItems = visible,
+                selectedPaths = emptySet()
+            )
+        }
+    }
+
+    fun navigateArchiveUp(): Boolean {
+        val cur = _archiveState.value ?: return false
+        if (cur.currentFolder.isEmpty()) return false
+        val parent = cur.currentFolder.substringBeforeLast('/', "")
+        navigateArchiveFolder(parent)
+        return true
+    }
+
+    fun setArchiveSearchQuery(query: String) {
+        _archiveState.update { cur ->
+            if (cur == null) return@update null
+            val visible = ArchiveManager.listFolder(cur.allEntries, cur.currentFolder, query)
+            cur.copy(
+                searchQuery = query,
+                visibleItems = visible
+            )
+        }
+    }
+
+    fun toggleArchiveSelection(path: String) {
+        _archiveState.update { cur ->
+            if (cur == null) return@update null
+            val next = if (path in cur.selectedPaths) cur.selectedPaths - path else cur.selectedPaths + path
+            cur.copy(selectedPaths = next)
+        }
+    }
+
+    fun selectAllArchiveVisible() {
+        _archiveState.update { cur ->
+            cur?.copy(selectedPaths = cur.visibleItems.map { it.path }.toSet())
+        }
+    }
+
+    fun clearArchiveSelection() {
+        _archiveState.update { cur ->
+            cur?.copy(selectedPaths = emptySet())
+        }
+    }
+
+    fun previewArchiveEntry(item: ArchiveFolderItem) {
+        val cur = _archiveState.value ?: return
+        if (item.isDirectory) return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ArchiveManager.readEntryBytes(File(cur.archivePath), item.path)
+            }
+            result.fold(
+                onSuccess = { bytes ->
+                    val isBinary = FileTypeDetector.isKnownBinaryName(item.name) ||
+                        !FileTypeDetector.isLikelyTextBytes(bytes)
+                    val decodedText = if (isBinary) "" else FileTypeDetector.decodeBytes(bytes).text
+                    _archiveState.update { state ->
+                        state?.copy(
+                            preview = ArchivePreviewState(
+                                entryPath = item.path,
+                                fileName = item.name,
+                                textContent = decodedText,
+                                isBinary = isBinary,
+                                byteSize = if (item.sizeBytes >= 0) item.sizeBytes else bytes.size.toLong()
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Не удалось прочитать файл из архива")
+                }
+            )
+        }
+    }
+
+    fun dismissArchivePreview() {
+        _archiveState.update { it?.copy(preview = null) }
+    }
+
+    fun extractEntireArchive(archivePath: String, destinationDirPath: String? = null) {
+        _explorerState.update { it.copy(pendingOpenConfirm = null) }
+        val archiveFile = File(archivePath)
+        val destDir = if (!destinationDirPath.isNullOrBlank()) {
+            File(destinationDirPath)
+        } else {
+            val parent = archiveFile.parentFile ?: File(_explorerState.value.currentDirectory)
+            File(parent, ArchiveManager.stripArchiveExtension(archiveFile.name))
+        }
+
+        _archiveState.update { it?.copy(isExtracting = true, progressText = "Подготовка распаковки…") }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ArchiveManager.extractAll(archiveFile, destDir) { count, name ->
+                    _archiveState.update { it?.copy(progressText = "Извлечено $count: $name") }
+                }
+            }
+            _archiveState.update { it?.copy(isExtracting = false, progressText = null) }
+            result.fold(
+                onSuccess = { res ->
+                    _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
+                    loadCurrentDirectory()
+                    emitMessage("Распаковано файлов: ${res.filesExtracted} -> ${File(res.destinationPath).name}")
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Ошибка распаковки архива")
+                }
+            )
+        }
+    }
+
+    fun extractSelectedArchiveEntries(
+        selectedPaths: Set<String>,
+        destinationDirPath: String,
+        stripPrefix: String
+    ) {
+        val cur = _archiveState.value ?: return
+        val archiveFile = File(cur.archivePath)
+        val destDir = File(destinationDirPath)
+
+        _archiveState.update { it?.copy(isExtracting = true, progressText = "Распаковка выбранного…") }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ArchiveManager.extractSelected(
+                    archiveFile = archiveFile,
+                    selectedPaths = selectedPaths,
+                    destinationDir = destDir,
+                    stripPrefix = stripPrefix
+                ) { count, name ->
+                    _archiveState.update { it?.copy(progressText = "Извлечено $count: $name") }
+                }
+            }
+            _archiveState.update {
+                it?.copy(isExtracting = false, progressText = null, selectedPaths = emptySet())
+            }
+            result.fold(
+                onSuccess = { res ->
+                    _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
+                    loadCurrentDirectory()
+                    emitMessage("Извлечено файлов: ${res.filesExtracted} в ${File(res.destinationPath).name}")
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Ошибка выборочной распаковки")
+                }
+            )
+        }
+    }
+
+    fun createZipFromPaths(paths: Collection<String>, zipFileName: String) {
+        if (paths.isEmpty()) return
+        val currentDir = File(_explorerState.value.currentDirectory)
+        val targetZip = File(currentDir, zipFileName)
+        if (targetZip.exists()) {
+            emitMessage("Файл «${targetZip.name}» уже существует")
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ArchiveManager.createZipArchive(paths.map { File(it) }, targetZip)
+            }
+            result.fold(
+                onSuccess = { fileCount ->
+                    _explorerState.update {
+                        it.copy(selectedPaths = emptySet(), folderStatsCache = emptyMap())
+                    }
+                    loadCurrentDirectory()
+                    emitMessage("Создан архив «${targetZip.name}» ($fileCount файл.)")
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "Ошибка создания ZIP")
+                }
+            )
+        }
     }
 
     companion object {

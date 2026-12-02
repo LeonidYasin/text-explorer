@@ -141,4 +141,17 @@ class FileRepositoryTest {
         assertEquals(LineEnding.CRLF, loaded.lineEnding)
         assertEquals("HOST=localhost\nPORT=8080", loaded.text)
     }
+
+    @Test
+    fun `computes recursive folder stats including hidden files`() {
+        val root = tempFolder.newFolder("stats_root")
+        val sub = File(root, ".hidden_sub").apply { mkdir() }
+        File(root, "a.txt").writeBytes(ByteArray(100))
+        File(sub, ".env").writeBytes(ByteArray(250))
+
+        val stats = FileRepository.computeFolderStats(root).getOrThrow()
+        assertEquals(350L, stats.totalSizeBytes)
+        assertEquals(2, stats.fileCount)
+        assertEquals(1, stats.folderCount)
+    }
 }

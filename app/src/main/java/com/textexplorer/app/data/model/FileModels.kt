@@ -35,7 +35,14 @@ data class FileEntry(
     val isLikelyText: Boolean,
     val isApk: Boolean = false,
     val isScript: Boolean = false,
+    val isArchive: Boolean = false,
     val itemCount: Int? = null
+)
+
+data class FolderStats(
+    val totalSizeBytes: Long,
+    val fileCount: Int,
+    val folderCount: Int
 )
 
 data class FileClipboard(

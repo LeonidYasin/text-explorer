@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Bookmark
@@ -23,9 +24,11 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,12 +49,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.textexplorer.app.data.files.FileRepository
 import com.textexplorer.app.data.files.StorageHelper
 import com.textexplorer.app.data.model.BookmarkItem
 import com.textexplorer.app.data.model.FileEntry
+import com.textexplorer.app.data.model.FolderStats
 import com.textexplorer.app.data.model.RecentFileItem
 import com.textexplorer.app.ui.PendingOpenConfirm
 
@@ -190,6 +195,8 @@ fun DeleteConfirmDialog(
 @Composable
 fun EntryDetailsDialog(
     entry: FileEntry,
+    folderStats: FolderStats?,
+    isLoadingFolderStats: Boolean,
     onDismiss: () -> Unit,
     onCopyPath: () -> Unit,
     onShare: (() -> Unit)?
@@ -205,12 +212,35 @@ fun EntryDetailsDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DetailLine("Тип", if (entry.isDirectory) "Папка" else if (entry.isLikelyText) "Текстовый файл" else "Файл")
+                val typeLabel = when {
+                    entry.isDirectory -> "Папка"
+                    entry.isApk -> "Установочный пакет APK"
+                    entry.isArchive -> "Архив"
+                    entry.isScript -> "Скрипт"
+                    entry.isLikelyText -> "Текстовый файл"
+                    else -> "Файл"
+                }
+                DetailLine("Тип", typeLabel)
                 DetailLine("Скрытый", if (entry.isHidden) "Да (начинается с . или системный)" else "Нет")
                 if (!entry.isDirectory) {
                     DetailLine("Размер", "${StorageHelper.formatSize(entry.sizeBytes)} (${entry.sizeBytes} Б)")
-                } else if (entry.itemCount != null) {
-                    DetailLine("Элементов", "${entry.itemCount}")
+                } else {
+                    if (entry.itemCount != null) {
+                        DetailLine("На уровне", "${entry.itemCount} элем.")
+                    }
+                    when {
+                        isLoadingFolderStats -> DetailLine("Размер содержимого", "Подсчёт…")
+                        folderStats != null -> {
+                            DetailLine(
+                                "Размер содержимого",
+                                "${StorageHelper.formatSize(folderStats.totalSizeBytes)} (${folderStats.totalSizeBytes} Б)"
+                            )
+                            DetailLine(
+                                "Внутри",
+                                "${folderStats.fileCount} файл., ${folderStats.folderCount} пап."
+                            )
+                        }
+                    }
                 }
                 DetailLine("Изменён", StorageHelper.formatDateTime(entry.lastModifiedMs))
                 DetailLine(
@@ -279,17 +309,21 @@ fun PendingOpenConfirmDialog(
     pending: PendingOpenConfirm,
     onDismiss: () -> Unit,
     onInstallApk: () -> Unit,
+    onOpenArchive: () -> Unit,
+    onExtractArchiveHere: () -> Unit,
     onOpenWithSystem: (forceChooser: Boolean) -> Unit,
     onOpenAsText: () -> Unit
 ) {
     val entry = pending.entry
     val title = when {
         entry.isApk -> "APK-пакет"
+        entry.isArchive -> "Архив"
         pending.isBinaryWarning -> "Открыть файл"
         else -> "Крупный текстовый файл"
     }
     val subtitle = when {
         entry.isApk -> "Файл «${entry.name}» (${StorageHelper.formatSize(entry.sizeBytes)})."
+        entry.isArchive -> "Архив «${entry.name}» (${StorageHelper.formatSize(entry.sizeBytes)}). Выберите действие:"
         pending.isBinaryWarning -> "Файл «${entry.name}» (${StorageHelper.formatSize(entry.sizeBytes)}) не похож на обычный текст."
         else -> "Размер «${entry.name}» — ${StorageHelper.formatSize(entry.sizeBytes)} (>2 МБ), открытие в редакторе может занять время."
     }
@@ -313,6 +347,32 @@ fun PendingOpenConfirmDialog(
                         },
                         modifier = Modifier.clickable(onClick = onInstallApk)
                     )
+                }
+                if (entry.isArchive) {
+                    ListItem(
+                        headlineContent = { Text("Просмотреть содержимое") },
+                        leadingContent = {
+                            Icon(
+                                Icons.Default.FolderZip,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        modifier = Modifier.clickable(onClick = onOpenArchive)
+                    )
+                    if (!entry.isApk) {
+                        ListItem(
+                            headlineContent = { Text("Распаковать целиком в папку") },
+                            leadingContent = {
+                                Icon(
+                                    Icons.Default.Unarchive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary
+                                )
+                            },
+                            modifier = Modifier.clickable(onClick = onExtractArchiveHere)
+                        )
+                    }
                 }
                 ListItem(
                     headlineContent = { Text("Открыть в приложении") },
@@ -475,4 +535,143 @@ fun BookmarksAndRecentsSheet(
             }
         }
     }
+}
+
+@Composable
+fun CreateZipDialog(
+    defaultName: String,
+    itemCount: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember(defaultName) { mutableStateOf(defaultName) }
+    val normalized = if (name.trim().lowercase().endsWith(".zip")) name.trim() else "${name.trim()}.zip"
+    val error = remember(name) {
+        if (name.trim().isEmpty()) "Имя архива не может быть пустым"
+        else FileRepository.validateEntryName(normalized)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Создать ZIP ($itemCount)") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Имя архива") },
+                singleLine = true,
+                isError = error != null,
+                supportingText = error?.let { msg -> { Text(msg) } },
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(normalized) },
+                enabled = name.trim().isNotEmpty() && error == null
+            ) {
+                Text("Создать")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        }
+    )
+}
+
+@Composable
+fun HelpDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Справка (Help)") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                HelpSection(
+                    title = "1. Скрытые файлы и навигация",
+                    body = "• Файлы и папки, начинающиеся с точки (.env, .gitignore, .config, .nomedia), показываются по умолчанию.\n" +
+                        "• Кнопка «глаз» в верхней панели включает/выключает показ скрытых объектов.\n" +
+                        "• Долгое нажатие на элемент включает мультивыделение (в шапке показывается суммарный размер)."
+                )
+                HelpSection(
+                    title = "2. Размер файлов и папок",
+                    body = "• Размер файлов показан прямо в списке и в шапке меню «⋮».\n" +
+                        "• При открытии меню «⋮» папки или окна «Свойства» автоматически подсчитывается общий размер всего содержимого папки и число файлов/подпапок."
+                )
+                HelpSection(
+                    title = "3. Текстовый редактор",
+                    body = "• Поддерживаются UTF-8, UTF-8 BOM, Windows-1251, ISO-8859-1, UTF-16 и переводы строк LF / CRLF.\n" +
+                        "• В меню редактора доступны размер шрифта, моноширинный режим, перенос строк, номера строк, панель символов и переход к строке.\n" +
+                        "• Поиск и замена поддерживают учёт регистра и замену всех совпадений."
+                )
+                HelpSection(
+                    title = "4. Работа с архивами",
+                    body = "• Поддерживаются .zip, .tar, .tar.gz, .tgz, .gz, а также просмотр .apk и .jar.\n" +
+                        "• В просмотрщике архива можно переходить по папкам, просматривать текстовые файлы без распаковки, выделять отдельные файлы/папки для частичной распаковки или распаковать архив целиком.\n" +
+                        "• Выделенные файлы и папки в проводнике можно сжать в .zip."
+                )
+                HelpSection(
+                    title = "5. APK, скрипты и терминал",
+                    body = "• Нажатие на .apk или медиафайл открывает диалог выбора («Установить APK», «Открыть в приложении», «Открыть как текст»).\n" +
+                        "• Скрипты (.sh, .py, #!) по нажатию открываются в редакторе; запуск доступен кнопкой ▶ в редакторе или через меню «⋮».\n" +
+                        "• Встроенный терминал (/system/bin/sh + toybox) и Termux открываются в любой выбранной папке."
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Понятно") }
+        }
+    )
+}
+
+@Composable
+private fun HelpSection(title: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+@Composable
+fun AboutDialog(
+    versionName: String,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("О программе TextExplorer") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "TextExplorer v$versionName",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Простой нативный Android-проводник, текстовый редактор, менеджер архивов и терминал с полной поддержкой скрытых файлов и папок.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                HorizontalDivider()
+                DetailLine("Платформа", "Android 8.0+ (API 26–35)")
+                DetailLine("Архитектура UI", "Kotlin • Jetpack Compose • Material 3")
+                DetailLine("Архивы", "ZIP, TAR, TAR.GZ, TGZ, GZ, APK/JAR")
+                DetailLine("Оболочка", "/system/bin/sh (toybox) + Termux")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        }
+    )
 }

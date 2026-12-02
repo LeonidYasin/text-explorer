@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.Sort
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -97,6 +101,7 @@ import com.textexplorer.app.data.files.StorageHelper
 import com.textexplorer.app.data.model.ClipboardOperation
 import com.textexplorer.app.data.model.FileEntry
 import com.textexplorer.app.data.model.FileFilter
+import com.textexplorer.app.data.model.FolderStats
 import com.textexplorer.app.data.model.SortOption
 import com.textexplorer.app.data.model.ThemeMode
 import com.textexplorer.app.ui.ExplorerUiState
@@ -141,6 +146,10 @@ fun ExplorerScreen(
     onRunScriptInTermux: (String) -> Unit,
     onOpenWithSystem: (String, Boolean) -> Unit,
     onInstallApk: (String) -> Unit,
+    onOpenArchive: (String) -> Unit,
+    onExtractArchiveHere: (String) -> Unit,
+    onCreateZip: (Collection<String>, String) -> Unit,
+    onRequestFolderStats: (String) -> Unit,
     onDismissOpenConfirm: () -> Unit,
     onConfirmPendingOpen: () -> Unit,
     onShowToast: (String) -> Unit
@@ -151,6 +160,9 @@ fun ExplorerScreen(
     var showSortDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var zipTargets by remember { mutableStateOf<Collection<String>?>(null) }
     var fabExpanded by remember { mutableStateOf(false) }
 
     var createDialogIsFolder by remember { mutableStateOf<Boolean?>(null) }
@@ -176,6 +188,15 @@ fun ExplorerScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (inSelectionMode) {
+                val selectedEntries = state.entries.filter { it.path in state.selectedPaths }
+                val selectedFilesBytes = selectedEntries.filter { !it.isDirectory }.sumOf { it.sizeBytes }
+                val selectedDirsCount = selectedEntries.count { it.isDirectory }
+                val selectionSubtitle = buildString {
+                    append(StorageHelper.formatSize(selectedFilesBytes))
+                    if (selectedDirsCount > 0) {
+                        append(" (+ $selectedDirsCount пап.)")
+                    }
+                }
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer
@@ -186,7 +207,13 @@ fun ExplorerScreen(
                         }
                     },
                     title = {
-                        Text("Выбрано: ${state.selectedPaths.size}")
+                        Column {
+                            Text("Выбрано: ${state.selectedPaths.size}")
+                            Text(
+                                text = selectionSubtitle,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     },
                     actions = {
                         IconButton(onClick = onSelectAll) {
@@ -199,6 +226,9 @@ fun ExplorerScreen(
                                     Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Переименовать")
                                 }
                             }
+                        }
+                        IconButton(onClick = { zipTargets = state.selectedPaths.toList() }) {
+                            Icon(Icons.Default.FolderZip, contentDescription = "Сжать в ZIP")
                         }
                         IconButton(onClick = {
                             onCopyToClipboard(state.selectedPaths, ClipboardOperation.COPY)
@@ -327,6 +357,23 @@ fun ExplorerScreen(
                                     onClick = {
                                         showOverflowMenu = false
                                         showThemeDialog = true
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Справка (Help)") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showHelpDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("О программе") },
+                                    leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showAboutDialog = true
                                     }
                                 )
                             }
@@ -531,13 +578,21 @@ fun ExplorerScreen(
                                     isSelected = isSelected,
                                     inSelectionMode = inSelectionMode,
                                     isTermuxInstalled = state.isTermuxInstalled,
+                                    folderStats = state.folderStatsCache[entry.path],
+                                    isLoadingFolderStats = entry.path in state.loadingFolderStatsPaths,
                                     showParentSubpath = state.isRecursiveSearch && state.searchQuery.isNotBlank(),
                                     currentDir = state.currentDirectory,
                                     onClick = { onEntryClick(entry) },
                                     onLongClick = { onToggleSelection(entry.path) },
+                                    onMenuOpened = {
+                                        if (entry.isDirectory) onRequestFolderStats(entry.path)
+                                    },
                                     onOpenAsText = { onOpenAsTextForce(entry) },
                                     onOpenWithSystem = { chooser -> onOpenWithSystem(entry.path, chooser) },
                                     onInstallApk = { onInstallApk(entry.path) },
+                                    onOpenArchive = { onOpenArchive(entry.path) },
+                                    onExtractArchiveHere = { onExtractArchiveHere(entry.path) },
+                                    onCompressZip = { zipTargets = listOf(entry.path) },
                                     onRunScript = { onRunScript(entry.path) },
                                     onRunScriptInTermux = { onRunScriptInTermux(entry.path) },
                                     onOpenTerminalHere = { onOpenTerminalHere(entry.path) },
@@ -604,8 +659,15 @@ fun ExplorerScreen(
     }
 
     detailsTarget?.let { entry ->
+        LaunchedEffect(entry.path) {
+            if (entry.isDirectory) {
+                onRequestFolderStats(entry.path)
+            }
+        }
         EntryDetailsDialog(
             entry = entry,
+            folderStats = state.folderStatsCache[entry.path],
+            isLoadingFolderStats = entry.path in state.loadingFolderStatsPaths,
             onDismiss = { detailsTarget = null },
             onCopyPath = {
                 StorageHelper.copyToClipboard(context, "Путь", entry.path)
@@ -627,6 +689,8 @@ fun ExplorerScreen(
             pending = pending,
             onDismiss = onDismissOpenConfirm,
             onInstallApk = { onInstallApk(pending.entry.path) },
+            onOpenArchive = { onOpenArchive(pending.entry.path) },
+            onExtractArchiveHere = { onExtractArchiveHere(pending.entry.path) },
             onOpenWithSystem = { chooser -> onOpenWithSystem(pending.entry.path, chooser) },
             onOpenAsText = onConfirmPendingOpen
         )
@@ -665,6 +729,37 @@ fun ExplorerScreen(
                 showThemeDialog = false
                 onSetThemeMode(it)
             }
+        )
+    }
+
+    zipTargets?.let { targets ->
+        val firstBase = targets.firstOrNull()?.let { File(it).nameWithoutExtension } ?: "archive"
+        val defaultZip = if (targets.size == 1 && firstBase.isNotBlank()) "$firstBase.zip" else "archive.zip"
+        CreateZipDialog(
+            defaultName = defaultZip,
+            itemCount = targets.size,
+            onDismiss = { zipTargets = null },
+            onConfirm = { zipName ->
+                val list = targets.toList()
+                zipTargets = null
+                onCreateZip(list, zipName)
+            }
+        )
+    }
+
+    if (showHelpDialog) {
+        HelpDialog(onDismiss = { showHelpDialog = false })
+    }
+
+    if (showAboutDialog) {
+        val versionName = remember(context) {
+            runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull() ?: "1.2.0"
+        }
+        AboutDialog(
+            versionName = versionName,
+            onDismiss = { showAboutDialog = false }
         )
     }
 }
@@ -837,13 +932,19 @@ private fun FileEntryRow(
     isSelected: Boolean,
     inSelectionMode: Boolean,
     isTermuxInstalled: Boolean,
+    folderStats: FolderStats?,
+    isLoadingFolderStats: Boolean,
     showParentSubpath: Boolean,
     currentDir: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onMenuOpened: () -> Unit,
     onOpenAsText: () -> Unit,
     onOpenWithSystem: (Boolean) -> Unit,
     onInstallApk: () -> Unit,
+    onOpenArchive: () -> Unit,
+    onExtractArchiveHere: () -> Unit,
+    onCompressZip: () -> Unit,
     onRunScript: () -> Unit,
     onRunScriptInTermux: () -> Unit,
     onOpenTerminalHere: () -> Unit,
@@ -868,6 +969,7 @@ private fun FileEntryRow(
     val icon = when {
         entry.isDirectory -> Icons.Default.Folder
         entry.isApk -> Icons.Default.Android
+        entry.isArchive -> Icons.Default.FolderZip
         entry.isScript -> Icons.Default.Terminal
         entry.extension in setOf("kt", "kts", "java", "py", "js", "ts", "json", "xml", "yaml", "yml", "sh", "html", "css", "c", "cpp", "rs", "go") -> Icons.Default.Code
         entry.isLikelyText -> Icons.Default.Description
@@ -877,6 +979,7 @@ private fun FileEntryRow(
     val iconTint = when {
         entry.isDirectory -> MaterialTheme.colorScheme.primary
         entry.isApk -> MaterialTheme.colorScheme.tertiary
+        entry.isArchive -> MaterialTheme.colorScheme.secondary
         entry.isScript -> MaterialTheme.colorScheme.secondary
         entry.isLikelyText -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -994,7 +1097,10 @@ private fun FileEntryRow(
 
         if (!inSelectionMode) {
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(onClick = {
+                    menuExpanded = true
+                    onMenuOpened()
+                }) {
                     Icon(
                         Icons.Default.MoreVert,
                         contentDescription = "Действия",
@@ -1005,6 +1111,28 @@ private fun FileEntryRow(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
+                    val sizeSummary = when {
+                        !entry.isDirectory -> "Размер: ${StorageHelper.formatSize(entry.sizeBytes)} (${entry.sizeBytes} Б)"
+                        isLoadingFolderStats -> "Содержимое: подсчёт…"
+                        folderStats != null -> "Содержимое: ${StorageHelper.formatSize(folderStats.totalSizeBytes)} • ${folderStats.fileCount} файл., ${folderStats.folderCount} пап."
+                        else -> entry.itemCount?.let { "Элементов: $it" } ?: "Папка"
+                    }
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = entry.name,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = sizeSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    HorizontalDivider()
                     if (entry.isDirectory) {
                         DropdownMenuItem(
                             text = { Text("Открыть терминал здесь") },
@@ -1035,6 +1163,26 @@ private fun FileEntryRow(
                                     onInstallApk()
                                 }
                             )
+                        }
+                        if (entry.isArchive) {
+                            DropdownMenuItem(
+                                text = { Text("Просмотреть архив") },
+                                leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenArchive()
+                                }
+                            )
+                            if (!entry.isApk) {
+                                DropdownMenuItem(
+                                    text = { Text("Распаковать целиком") },
+                                    leadingIcon = { Icon(Icons.Default.Unarchive, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onExtractArchiveHere()
+                                    }
+                                )
+                            }
                         }
                         if (entry.isScript) {
                             DropdownMenuItem(
@@ -1080,6 +1228,14 @@ private fun FileEntryRow(
                         )
                         HorizontalDivider()
                     }
+                    DropdownMenuItem(
+                        text = { Text("Сжать в ZIP") },
+                        leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onCompressZip()
+                        }
+                    )
                     DropdownMenuItem(
                         text = { Text("Переименовать") },
                         onClick = {

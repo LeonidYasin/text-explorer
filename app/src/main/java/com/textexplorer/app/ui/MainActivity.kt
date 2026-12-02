@@ -22,6 +22,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.textexplorer.app.data.files.StorageHelper
 import com.textexplorer.app.data.shell.TermuxHelper
+import com.textexplorer.app.ui.archive.ArchiveViewerScreen
 import com.textexplorer.app.ui.editor.EditorScreen
 import com.textexplorer.app.ui.explorer.ExplorerScreen
 import com.textexplorer.app.ui.terminal.TerminalScreen
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
             val explorerState by viewModel.explorerState.collectAsStateWithLifecycle()
             val editorState by viewModel.editorState.collectAsStateWithLifecycle()
             val terminalState by viewModel.terminalState.collectAsStateWithLifecycle()
+            val archiveState by viewModel.archiveState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
             val context = LocalContext.current
@@ -89,6 +91,7 @@ class MainActivity : ComponentActivity() {
             TextExplorerTheme(themeMode = explorerState.themeMode) {
                 val activeTerminal = terminalState
                 val activeEditor = editorState
+                val activeArchive = archiveState
                 when {
                     activeTerminal != null -> {
                         TerminalScreen(
@@ -148,6 +151,24 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
+                    activeArchive != null -> {
+                        ArchiveViewerScreen(
+                            state = activeArchive,
+                            currentExplorerDir = explorerState.currentDirectory,
+                            snackbarHostState = snackbarHostState,
+                            onClose = viewModel::closeArchiveViewer,
+                            onNavigateFolder = viewModel::navigateArchiveFolder,
+                            onNavigateUp = viewModel::navigateArchiveUp,
+                            onSearchQueryChange = viewModel::setArchiveSearchQuery,
+                            onToggleSelection = viewModel::toggleArchiveSelection,
+                            onSelectAll = viewModel::selectAllArchiveVisible,
+                            onClearSelection = viewModel::clearArchiveSelection,
+                            onPreviewEntry = viewModel::previewArchiveEntry,
+                            onDismissPreview = viewModel::dismissArchivePreview,
+                            onExtractAll = { dest -> viewModel.extractEntireArchive(activeArchive.archivePath, dest) },
+                            onExtractSelection = viewModel::extractSelectedArchiveEntries
+                        )
+                    }
                     else -> {
                         ExplorerScreen(
                             state = explorerState,
@@ -199,6 +220,10 @@ class MainActivity : ComponentActivity() {
                             onRunScriptInTermux = { path -> viewModel.runScriptInTermux(path, saveIfEditorDirty = false) },
                             onOpenWithSystem = viewModel::openFileWithSystem,
                             onInstallApk = viewModel::installApkFile,
+                            onOpenArchive = viewModel::openArchiveViewer,
+                            onExtractArchiveHere = { path -> viewModel.extractEntireArchive(path, null) },
+                            onCreateZip = viewModel::createZipFromPaths,
+                            onRequestFolderStats = viewModel::ensureFolderStats,
                             onDismissOpenConfirm = viewModel::dismissOpenConfirm,
                             onConfirmPendingOpen = viewModel::confirmPendingOpen,
                             onShowToast = { msg ->

@@ -1,13 +1,16 @@
 package com.textexplorer.app.data.files
 
+import com.textexplorer.app.data.archive.ArchiveManager
 import com.textexplorer.app.data.model.ClipboardOperation
 import com.textexplorer.app.data.model.FileEntry
 import com.textexplorer.app.data.model.FileFilter
+import com.textexplorer.app.data.model.FolderStats
 import com.textexplorer.app.data.model.SortOption
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
 
 data class LoadedTextFile(
     val path: String,
@@ -38,6 +41,7 @@ object FileRepository {
         val isLikelyText = !isDir && FileTypeDetector.isLikelyTextFile(file)
         val isApk = !isDir && FileTypeDetector.isApkFile(name)
         val isScript = !isDir && (FileTypeDetector.isScriptName(name) || (isLikelyText && FileTypeDetector.hasShebang(file)))
+        val isArchive = !isDir && ArchiveManager.isArchiveName(name)
         return FileEntry(
             path = file.absolutePath,
             name = name,
@@ -51,6 +55,7 @@ object FileRepository {
             isLikelyText = isLikelyText,
             isApk = isApk,
             isScript = isScript,
+            isArchive = isArchive,
             itemCount = childCount
         )
     }
@@ -380,5 +385,38 @@ object FileRepository {
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         }
         return dirFirst.then(secondary)
+    }
+
+    fun computeFolderStats(directory: File): Result<FolderStats> = runCatching {
+        if (!directory.exists() || !directory.isDirectory) {
+            throw IOException("Папка не найдена: ${directory.absolutePath}")
+        }
+        var totalSize = 0L
+        var fileCount = 0
+        var folderCount = 0
+
+        val queue = ArrayDeque<File>()
+        queue.add(directory)
+
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            val children = current.listFiles() ?: continue
+            for (child in children) {
+                val isSymlink = runCatching { Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)
+                if (isSymlink) continue
+                if (child.isDirectory) {
+                    folderCount++
+                    if (child.canRead()) queue.add(child)
+                } else {
+                    fileCount++
+                    totalSize += child.length()
+                }
+            }
+        }
+        FolderStats(
+            totalSizeBytes = totalSize,
+            fileCount = fileCount,
+            folderCount = folderCount
+        )
     }
 }
