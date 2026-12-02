@@ -68,6 +68,12 @@ data class ExplorerUiState(
     val bookmarks: List<BookmarkItem> = emptyList(),
     val recentFiles: List<RecentFileItem> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val uiFontScale: Float = 0f,
+    val editorFontSizeSp: Float = 14f,
+    val editorMonospace: Boolean = true,
+    val editorWordWrap: Boolean = true,
+    val editorLineNumbers: Boolean = true,
+    val editorShowSymbolBar: Boolean = true,
     val isTermuxInstalled: Boolean = false,
     val storageVolumes: List<StorageVolumeInfo> = emptyList(),
     val currentVolumeStats: Pair<Long, Long>? = null,
@@ -191,6 +197,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bookmarks = prefs.getBookmarks(),
             recentFiles = prefs.getRecentFiles(),
             themeMode = prefs.themeMode,
+            uiFontScale = prefs.uiFontScale,
+            editorFontSizeSp = prefs.editorFontSizeSp,
+            editorMonospace = prefs.editorMonospace,
+            editorWordWrap = prefs.editorWordWrap,
+            editorLineNumbers = prefs.editorLineNumbers,
+            editorShowSymbolBar = prefs.editorShowSymbolBar,
             isTermuxInstalled = TermuxHelper.isTermuxInstalled(application)
         )
     )
@@ -242,6 +254,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemeMode(mode: ThemeMode) {
         prefs.themeMode = mode
         _explorerState.update { it.copy(themeMode = mode) }
+    }
+
+    fun setUiFontScale(scale: Float) {
+        prefs.uiFontScale = scale
+        _explorerState.update { it.copy(uiFontScale = prefs.uiFontScale) }
+    }
+
+    fun setEditorFontSizeSp(sizeSp: Float) {
+        prefs.editorFontSizeSp = sizeSp
+        val clamped = prefs.editorFontSizeSp
+        _explorerState.update { it.copy(editorFontSizeSp = clamped) }
+        _editorState.update { it?.copy(fontSizeSp = clamped) }
+    }
+
+    fun setEditorMonospaceSetting(enabled: Boolean) {
+        prefs.editorMonospace = enabled
+        _explorerState.update { it.copy(editorMonospace = enabled) }
+        _editorState.update { it?.copy(monospace = enabled) }
+    }
+
+    fun setEditorWordWrapSetting(enabled: Boolean) {
+        prefs.editorWordWrap = enabled
+        _explorerState.update { it.copy(editorWordWrap = enabled) }
+        _editorState.update { it?.copy(wordWrap = enabled) }
+    }
+
+    fun setEditorLineNumbersSetting(enabled: Boolean) {
+        prefs.editorLineNumbers = enabled
+        _explorerState.update { it.copy(editorLineNumbers = enabled) }
+        _editorState.update { it?.copy(showLineNumbers = enabled) }
+    }
+
+    fun setEditorShowSymbolBarSetting(enabled: Boolean) {
+        prefs.editorShowSymbolBar = enabled
+        _explorerState.update { it.copy(editorShowSymbolBar = enabled) }
+        _editorState.update { it?.copy(showSymbolBar = enabled) }
     }
 
     fun openDirectory(path: String) {

@@ -8,8 +8,11 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import com.textexplorer.app.data.model.ThemeMode
 
 private val LightColorScheme = lightColorScheme(
@@ -53,6 +56,7 @@ private val DarkColorScheme = darkColorScheme(
 @Composable
 fun TextExplorerTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    uiFontScale: Float = 0f,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -70,8 +74,17 @@ fun TextExplorerTheme(
         else -> LightColorScheme
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        content = content
-    )
+    val baseDensity = LocalDensity.current
+    val effectiveDensity = if (uiFontScale > 0f) {
+        Density(density = baseDensity.density, fontScale = uiFontScale.coerceIn(0.75f, 1.35f))
+    } else {
+        baseDensity
+    }
+
+    CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            content = content
+        )
+    }
 }

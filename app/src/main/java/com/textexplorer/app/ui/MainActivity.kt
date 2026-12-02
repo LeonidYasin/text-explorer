@@ -88,7 +88,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            TextExplorerTheme(themeMode = explorerState.themeMode) {
+            TextExplorerTheme(
+                themeMode = explorerState.themeMode,
+                uiFontScale = explorerState.uiFontScale
+            ) {
                 val activeTerminal = terminalState
                 val activeEditor = editorState
                 val activeArchive = archiveState
@@ -211,6 +214,12 @@ class MainActivity : ComponentActivity() {
                             onClearRecents = viewModel::clearRecentFiles,
                             onOpenRecentFile = { path -> viewModel.openFileInEditor(path) },
                             onSetThemeMode = viewModel::setThemeMode,
+                            onSetUiFontScale = viewModel::setUiFontScale,
+                            onSetEditorFontSizeSp = viewModel::setEditorFontSizeSp,
+                            onSetEditorMonospace = viewModel::setEditorMonospaceSetting,
+                            onSetEditorWordWrap = viewModel::setEditorWordWrapSetting,
+                            onSetEditorLineNumbers = viewModel::setEditorLineNumbersSetting,
+                            onSetEditorShowSymbolBar = viewModel::setEditorShowSymbolBarSetting,
                             onOpenSystemDocumentPicker = {
                                 openDocumentLauncher.launch(arrayOf("text/*", "*/*"))
                             },

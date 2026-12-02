@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Unarchive
@@ -145,6 +148,12 @@ fun ExplorerScreen(
     onClearRecents: () -> Unit,
     onOpenRecentFile: (String) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetUiFontScale: (Float) -> Unit,
+    onSetEditorFontSizeSp: (Float) -> Unit,
+    onSetEditorMonospace: (Boolean) -> Unit,
+    onSetEditorWordWrap: (Boolean) -> Unit,
+    onSetEditorLineNumbers: (Boolean) -> Unit,
+    onSetEditorShowSymbolBar: (Boolean) -> Unit,
     onOpenSystemDocumentPicker: () -> Unit,
     onOpenTerminalHere: (String) -> Unit,
     onOpenInTermux: (String) -> Unit,
@@ -167,6 +176,7 @@ fun ExplorerScreen(
     var showSortDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var zipTargets by remember { mutableStateOf<Collection<String>?>(null) }
@@ -406,6 +416,14 @@ fun ExplorerScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Настройки") },
+                                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showSettingsDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Тема оформления") },
                                     leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
                                     onClick = {
@@ -572,21 +590,25 @@ fun ExplorerScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onOpenDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH) }
-                                .padding(horizontal = 14.dp, vertical = 3.dp),
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Свободно ${StorageHelper.formatSize(freeBytes)} из ${StorageHelper.formatSize(totalBytes)} • Занято $pct%",
+                                text = "Свободно ${StorageHelper.formatSize(freeBytes)} из ${StorageHelper.formatSize(totalBytes)} • $pct%",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Диски ›",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -838,6 +860,28 @@ fun ExplorerScreen(
         )
     }
 
+    if (showSettingsDialog) {
+        SettingsDialog(
+            uiFontScale = state.uiFontScale,
+            editorFontSizeSp = state.editorFontSizeSp,
+            editorMonospace = state.editorMonospace,
+            editorWordWrap = state.editorWordWrap,
+            editorLineNumbers = state.editorLineNumbers,
+            editorShowSymbolBar = state.editorShowSymbolBar,
+            showHidden = state.showHidden,
+            themeMode = state.themeMode,
+            onSetUiFontScale = onSetUiFontScale,
+            onSetEditorFontSizeSp = onSetEditorFontSizeSp,
+            onSetEditorMonospace = onSetEditorMonospace,
+            onSetEditorWordWrap = onSetEditorWordWrap,
+            onSetEditorLineNumbers = onSetEditorLineNumbers,
+            onSetEditorShowSymbolBar = onSetEditorShowSymbolBar,
+            onToggleShowHidden = onToggleShowHidden,
+            onSetThemeMode = onSetThemeMode,
+            onDismiss = { showSettingsDialog = false }
+        )
+    }
+
     if (showHelpDialog) {
         HelpDialog(onDismiss = { showHelpDialog = false })
     }
@@ -846,7 +890,7 @@ fun ExplorerScreen(
         val versionName = remember(context) {
             runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull() ?: "1.2.0"
+            }.getOrNull() ?: "1.4.0"
         }
         AboutDialog(
             versionName = versionName,
@@ -949,7 +993,9 @@ private fun BreadcrumbBar(
                     Text(
                         text = label,
                         fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -968,6 +1014,7 @@ private fun BreadcrumbBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageVolumesList(
     volumes: List<StorageVolumeInfo>,
@@ -1044,23 +1091,30 @@ private fun StorageVolumesList(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp))
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 text = "Всего: ${StorageHelper.formatSize(vol.totalBytes)}",
-                                style = MaterialTheme.typography.labelMedium
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
                             )
                             Text(
                                 text = "Занято: ${StorageHelper.formatSize(vol.usedBytes)} ($pct%)",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
                             )
                             Text(
                                 text = "Свободно: ${StorageHelper.formatSize(vol.freeBytes)}",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -1086,7 +1140,7 @@ private fun FilterChipBar(
             FilterChip(
                 selected = activeFilter == filter,
                 onClick = { onSelectFilter(filter) },
-                label = { Text(filter.label) }
+                label = { Text(filter.label, maxLines = 1, softWrap = false) }
             )
         }
     }
@@ -1114,7 +1168,10 @@ private fun ClipboardBanner(
             Text(
                 text = "$label ($count)",
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onTertiaryContainer
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onCancel) {

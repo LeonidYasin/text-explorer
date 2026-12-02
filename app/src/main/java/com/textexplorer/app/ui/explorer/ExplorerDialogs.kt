@@ -39,6 +39,9 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.textexplorer.app.data.files.FileRepository
@@ -58,7 +62,9 @@ import com.textexplorer.app.data.model.BookmarkItem
 import com.textexplorer.app.data.model.FileEntry
 import com.textexplorer.app.data.model.FolderStats
 import com.textexplorer.app.data.model.RecentFileItem
+import com.textexplorer.app.data.model.ThemeMode
 import com.textexplorer.app.ui.PendingOpenConfirm
+import kotlin.math.roundToInt
 
 @Composable
 fun CreateEntryDialog(
@@ -294,12 +300,16 @@ private fun DetailLine(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            softWrap = false,
+            maxLines = 1
         )
         Spacer(Modifier.width(12.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -675,4 +685,182 @@ fun AboutDialog(
             TextButton(onClick = onDismiss) { Text("Закрыть") }
         }
     )
+}
+
+@Composable
+fun SettingsDialog(
+    uiFontScale: Float,
+    editorFontSizeSp: Float,
+    editorMonospace: Boolean,
+    editorWordWrap: Boolean,
+    editorLineNumbers: Boolean,
+    editorShowSymbolBar: Boolean,
+    showHidden: Boolean,
+    themeMode: ThemeMode,
+    onSetUiFontScale: (Float) -> Unit,
+    onSetEditorFontSizeSp: (Float) -> Unit,
+    onSetEditorMonospace: (Boolean) -> Unit,
+    onSetEditorWordWrap: (Boolean) -> Unit,
+    onSetEditorLineNumbers: (Boolean) -> Unit,
+    onSetEditorShowSymbolBar: (Boolean) -> Unit,
+    onToggleShowHidden: () -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val followSystemScale = uiFontScale <= 0f
+    val displayScale = if (followSystemScale) 1.0f else uiFontScale
+    val scalePercent = (displayScale * 100f).roundToInt()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Настройки") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Шрифт интерфейса",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                SettingSwitchRow(
+                    title = "Системный размер шрифта",
+                    checked = followSystemScale,
+                    onCheckedChange = { follow ->
+                        onSetUiFontScale(if (follow) 0f else 1.0f)
+                    }
+                )
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (followSystemScale) "Свой масштаб: (выкл)" else "Свой масштаб: $scalePercent%",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (!followSystemScale) {
+                            TextButton(onClick = { onSetUiFontScale(1.0f) }) {
+                                Text("100%")
+                            }
+                        }
+                    }
+                    Slider(
+                        value = displayScale,
+                        onValueChange = { raw ->
+                            val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(0.75f, 1.35f)
+                            onSetUiFontScale(snapped)
+                        },
+                        valueRange = 0.75f..1.35f,
+                        steps = 11
+                    )
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "Текстовый редактор",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Column {
+                    Text(
+                        text = "Размер шрифта редактора: ${editorFontSizeSp.roundToInt()} sp",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Slider(
+                        value = editorFontSizeSp,
+                        onValueChange = { raw ->
+                            onSetEditorFontSizeSp(raw.roundToInt().toFloat().coerceIn(11f, 24f))
+                        },
+                        valueRange = 11f..24f,
+                        steps = 12
+                    )
+                }
+                SettingSwitchRow(
+                    title = "Моноширинный шрифт",
+                    checked = editorMonospace,
+                    onCheckedChange = onSetEditorMonospace
+                )
+                SettingSwitchRow(
+                    title = "Перенос длинных строк",
+                    checked = editorWordWrap,
+                    onCheckedChange = onSetEditorWordWrap
+                )
+                SettingSwitchRow(
+                    title = "Номера строк",
+                    checked = editorLineNumbers,
+                    onCheckedChange = onSetEditorLineNumbers
+                )
+                SettingSwitchRow(
+                    title = "Панель быстрых символов",
+                    checked = editorShowSymbolBar,
+                    onCheckedChange = onSetEditorShowSymbolBar
+                )
+
+                HorizontalDivider()
+
+                Text(
+                    text = "Проводник и тема",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                SettingSwitchRow(
+                    title = "Показывать скрытые файлы (.*)",
+                    checked = showHidden,
+                    onCheckedChange = { onToggleShowHidden() }
+                )
+                ThemeMode.entries.forEach { mode ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSetThemeMode(mode) }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = themeMode == mode,
+                            onClick = { onSetThemeMode(mode) }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(mode.label, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Готово") }
+        }
+    )
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
 }

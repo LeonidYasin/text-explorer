@@ -49,6 +49,17 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_EDITOR_SYMBOL_BAR, true)
         set(value) = prefs.edit().putBoolean(KEY_EDITOR_SYMBOL_BAR, value).apply()
 
+    /** 0f = follow system fontScale; otherwise explicit fontScale in 0.75f..1.35f */
+    var uiFontScale: Float
+        get() {
+            val v = prefs.getFloat(KEY_UI_FONT_SCALE, 0f)
+            return if (v <= 0f) 0f else v.coerceIn(0.75f, 1.35f)
+        }
+        set(value) {
+            val saved = if (value <= 0f) 0f else value.coerceIn(0.75f, 1.35f)
+            prefs.edit().putFloat(KEY_UI_FONT_SCALE, saved).apply()
+        }
+
     var themeMode: ThemeMode
         get() {
             val raw = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
@@ -152,6 +163,7 @@ class AppPreferences(context: Context) {
         private const val KEY_EDITOR_WORD_WRAP = "editor_word_wrap"
         private const val KEY_EDITOR_LINE_NUMBERS = "editor_line_numbers"
         private const val KEY_EDITOR_SYMBOL_BAR = "editor_symbol_bar"
+        private const val KEY_UI_FONT_SCALE = "ui_font_scale"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_BOOKMARKS = "bookmarks_json"
         private const val KEY_RECENT_FILES = "recent_files_json"
