@@ -35,6 +35,9 @@ object FileRepository {
         } else {
             null
         }
+        val isLikelyText = !isDir && FileTypeDetector.isLikelyTextFile(file)
+        val isApk = !isDir && FileTypeDetector.isApkFile(name)
+        val isScript = !isDir && (FileTypeDetector.isScriptName(name) || (isLikelyText && FileTypeDetector.hasShebang(file)))
         return FileEntry(
             path = file.absolutePath,
             name = name,
@@ -45,7 +48,9 @@ object FileRepository {
             canRead = file.canRead(),
             canWrite = file.canWrite(),
             extension = ext,
-            isLikelyText = !isDir && FileTypeDetector.isLikelyTextFile(file),
+            isLikelyText = isLikelyText,
+            isApk = isApk,
+            isScript = isScript,
             itemCount = childCount
         )
     }

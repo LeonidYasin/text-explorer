@@ -102,6 +102,36 @@ object FileTypeDetector {
         return false
     }
 
+    private val scriptExtensions = setOf(
+        "sh", "bash", "mksh", "zsh", "fish", "ksh", "py", "js", "mjs", "rb", "pl", "lua"
+    )
+
+    fun isApkFile(fileName: String): Boolean = extractExtension(fileName) == "apk"
+
+    fun isScriptName(fileName: String): Boolean {
+        val ext = extractExtension(fileName)
+        return ext.isNotEmpty() && ext in scriptExtensions
+    }
+
+    fun hasShebang(file: File): Boolean {
+        if (file.isDirectory || !file.canRead() || file.length() < 2L) return false
+        return try {
+            file.inputStream().use { input ->
+                val b0 = input.read()
+                val b1 = input.read()
+                b0 == '#'.code && b1 == '!'.code
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isRunnableScript(file: File): Boolean {
+        if (file.isDirectory) return false
+        if (isScriptName(file.name)) return true
+        return isLikelyTextFile(file) && hasShebang(file)
+    }
+
     fun isKnownBinaryName(fileName: String): Boolean {
         val ext = extractExtension(fileName)
         return ext.isNotEmpty() && ext in knownBinaryExtensions

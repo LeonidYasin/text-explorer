@@ -33,6 +33,8 @@ data class FileEntry(
     val canWrite: Boolean,
     val extension: String,
     val isLikelyText: Boolean,
+    val isApk: Boolean = false,
+    val isScript: Boolean = false,
     val itemCount: Int? = null
 )
 

@@ -20,6 +20,13 @@ import com.textexplorer.app.data.model.RecentFileItem
 import com.textexplorer.app.data.model.SortOption
 import com.textexplorer.app.data.model.ThemeMode
 import com.textexplorer.app.data.prefs.AppPreferences
+import com.textexplorer.app.data.shell.BuiltinResult
+import com.textexplorer.app.data.shell.ShellProcessRunner
+import com.textexplorer.app.data.shell.ShellSession
+import com.textexplorer.app.data.shell.TerminalLine
+import com.textexplorer.app.data.shell.TerminalLineKind
+import com.textexplorer.app.data.shell.TermuxHelper
+import com.textexplorer.app.data.shell.TermuxLaunchResult
 import com.textexplorer.app.ui.editor.CursorPosition
 import com.textexplorer.app.ui.editor.TextEditorHelper
 import com.textexplorer.app.ui.editor.TextStats
@@ -56,6 +63,7 @@ data class ExplorerUiState(
     val bookmarks: List<BookmarkItem> = emptyList(),
     val recentFiles: List<RecentFileItem> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val isTermuxInstalled: Boolean = false,
     val pendingOpenConfirm: PendingOpenConfirm? = null
 )
 
@@ -71,6 +79,7 @@ data class EditorUiState(
     val fileName: String,
     val isHidden: Boolean,
     val canWrite: Boolean,
+    val isScript: Boolean = false,
     val value: TextFieldValue,
     val originalText: String,
     val originalEncoding: TextEncoding,
@@ -102,10 +111,34 @@ data class EditorUiState(
             lineEnding != originalLineEnding
 }
 
+data class TerminalUiState(
+    val workingDirectory: String,
+    val lines: List<TerminalLine> = emptyList(),
+    val commandHistory: List<String> = emptyList(),
+    val isRunning: Boolean = false,
+    val lastExitCode: Int? = null
+)
+
+sealed interface UiActionEvent {
+    data object RequestUnknownAppSourcesPermission : UiActionEvent
+    data object RequestTermuxPermission : UiActionEvent
+}
+
+private sealed interface PendingTermuxAction {
+    data class OpenDirectory(val dirPath: String) : PendingTermuxAction
+    data class RunScript(val scriptPath: String) : PendingTermuxAction
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = AppPreferences(application)
     private val undoManager = UndoRedoManager()
+    private val shellRunner = ShellProcessRunner()
+    private var shellSession: ShellSession? = null
+    private var terminalJob: Job? = null
+    private var nextTerminalLineId: Long = 1L
+    private var pendingApkInstallPath: String? = null
+    private var pendingTermuxAction: PendingTermuxAction? = null
 
     private val _explorerState = MutableStateFlow(
         ExplorerUiState(
@@ -119,7 +152,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sortOption = prefs.sortOption,
             bookmarks = prefs.getBookmarks(),
             recentFiles = prefs.getRecentFiles(),
-            themeMode = prefs.themeMode
+            themeMode = prefs.themeMode,
+            isTermuxInstalled = TermuxHelper.isTermuxInstalled(application)
         )
     )
     val explorerState: StateFlow<ExplorerUiState> = _explorerState.asStateFlow()
@@ -127,8 +161,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _editorState = MutableStateFlow<EditorUiState?>(null)
     val editorState: StateFlow<EditorUiState?> = _editorState.asStateFlow()
 
+    private val _terminalState = MutableStateFlow<TerminalUiState?>(null)
+    val terminalState: StateFlow<TerminalUiState?> = _terminalState.asStateFlow()
+
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private val _actionEvents = MutableSharedFlow<UiActionEvent>(extraBufferCapacity = 8)
+    val actionEvents: SharedFlow<UiActionEvent> = _actionEvents.asSharedFlow()
 
     private var loadJob: Job? = null
 
@@ -139,7 +179,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshPermissionAndReload() {
         val granted = StorageHelper.hasAllFilesAccess(getApplication())
         val wasGranted = _explorerState.value.hasStorageAccess
-        _explorerState.update { it.copy(hasStorageAccess = granted) }
+        val termuxInstalled = TermuxHelper.isTermuxInstalled(getApplication())
+        _explorerState.update {
+            it.copy(
+                hasStorageAccess = granted,
+                isTermuxInstalled = termuxInstalled
+            )
+        }
+        retryPendingApkInstallIfAllowed()
         if (granted && !wasGranted) {
             val primary = StorageHelper.getPrimaryRoot()
             if (primary.exists() && primary.canRead()) {
@@ -552,6 +599,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fileName = fileName,
             isHidden = isHidden,
             canWrite = canWrite,
+            isScript = FileTypeDetector.isScriptName(fileName) || text.startsWith("#!"),
             value = TextFieldValue(text, TextRange(0)),
             originalText = text,
             originalEncoding = encoding,
@@ -737,6 +785,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             fileName = target.name,
                             isHidden = target.name.startsWith("."),
                             canWrite = true,
+                            isScript = FileTypeDetector.isScriptName(target.name) || state.value.text.startsWith("#!"),
                             isSaving = false,
                             originalText = state.value.text,
                             originalEncoding = state.encoding,
@@ -1020,5 +1069,408 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun emitMessage(message: String) {
         _events.tryEmit(message)
+    }
+
+    // --- System Open & APK Install ---
+
+    fun openFileWithSystem(path: String, forceChooser: Boolean = false) {
+        _explorerState.update { it.copy(pendingOpenConfirm = null) }
+        val file = File(path)
+        if (!file.exists()) {
+            emitMessage("Файл не найден: ${file.name}")
+            return
+        }
+        StorageHelper.openWithSystemApp(getApplication(), file, forceChooser)
+            .onFailure { emitMessage(it.message ?: "Нет подходящего приложения для открытия") }
+    }
+
+    fun installApkFile(path: String) {
+        _explorerState.update { it.copy(pendingOpenConfirm = null) }
+        val file = File(path)
+        if (!file.exists()) {
+            emitMessage("APK не найден: ${file.name}")
+            return
+        }
+        StorageHelper.installApk(getApplication(), file).fold(
+            onSuccess = { result ->
+                if (result == StorageHelper.InstallApkResult.NEEDS_PERMISSION) {
+                    pendingApkInstallPath = path
+                    emitMessage("Разрешите установку из этого источника")
+                    _actionEvents.tryEmit(UiActionEvent.RequestUnknownAppSourcesPermission)
+                } else {
+                    pendingApkInstallPath = null
+                }
+            },
+            onFailure = { err ->
+                pendingApkInstallPath = null
+                emitMessage(err.message ?: "Не удалось запустить установщик APK")
+            }
+        )
+    }
+
+    private fun retryPendingApkInstallIfAllowed() {
+        val pendingPath = pendingApkInstallPath ?: return
+        if (StorageHelper.canInstallPackages(getApplication())) {
+            pendingApkInstallPath = null
+            installApkFile(pendingPath)
+        }
+    }
+
+    // --- Termux Integration ---
+
+    fun openDirectoryInTermux(dirPath: String) {
+        val dir = File(dirPath)
+        if (!dir.exists() || !dir.isDirectory) {
+            emitMessage("Папка недоступна")
+            return
+        }
+        handleTermuxLaunch(
+            action = PendingTermuxAction.OpenDirectory(dir.absolutePath),
+            result = TermuxHelper.openDirectoryInTermux(getApplication(), dir)
+        )
+    }
+
+    fun runScriptInTermux(scriptPath: String, saveIfEditorDirty: Boolean = false) {
+        if (saveIfEditorDirty) {
+            saveEditorSyncIfNeeded(scriptPath) {
+                launchScriptInTermuxInternal(scriptPath)
+            }
+        } else {
+            launchScriptInTermuxInternal(scriptPath)
+        }
+    }
+
+    private fun launchScriptInTermuxInternal(scriptPath: String) {
+        val file = File(scriptPath)
+        if (!file.exists()) {
+            emitMessage("Скрипт не найден")
+            return
+        }
+        handleTermuxLaunch(
+            action = PendingTermuxAction.RunScript(file.absolutePath),
+            result = TermuxHelper.runScriptInTermux(getApplication(), file)
+        )
+    }
+
+    private fun handleTermuxLaunch(action: PendingTermuxAction, result: TermuxLaunchResult) {
+        when (result) {
+            TermuxLaunchResult.Launched -> {
+                pendingTermuxAction = null
+                emitMessage("Запущено в Termux")
+            }
+            TermuxLaunchResult.NotInstalled -> {
+                pendingTermuxAction = null
+                emitMessage("Termux не установлен на устройстве")
+            }
+            TermuxLaunchResult.NeedsPermission -> {
+                pendingTermuxAction = action
+                _actionEvents.tryEmit(UiActionEvent.RequestTermuxPermission)
+            }
+            is TermuxLaunchResult.FailedWithClipboardFallback -> {
+                pendingTermuxAction = null
+                emitMessage("Команда скопирована и открыт Termux (для автозапуска нужен allow-external-apps=true)")
+            }
+        }
+    }
+
+    fun onTermuxPermissionResult(granted: Boolean) {
+        val action = pendingTermuxAction
+        pendingTermuxAction = null
+        if (!granted || action == null) {
+            if (!granted) emitMessage("Нет разрешения Termux RUN_COMMAND")
+            return
+        }
+        when (action) {
+            is PendingTermuxAction.OpenDirectory -> openDirectoryInTermux(action.dirPath)
+            is PendingTermuxAction.RunScript -> launchScriptInTermuxInternal(action.scriptPath)
+        }
+    }
+
+    // --- Built-in Terminal & Script Runner ---
+
+    fun openTerminalInDirectory(dirPath: String) {
+        val dir = File(dirPath).takeIf { it.exists() && it.isDirectory }
+            ?: File(_explorerState.value.currentDirectory)
+        val home = StorageHelper.getPrimaryRoot()
+        shellSession = ShellSession(initialDirectory = dir, homeDirectory = home)
+        _terminalState.value = TerminalUiState(
+            workingDirectory = dir.absolutePath,
+            lines = listOf(
+                newTerminalLine("Рабочая папка: ${dir.absolutePath}", TerminalLineKind.SYSTEM),
+                newTerminalLine("Оболочка: ${shellRunner.pickShellBinary()} (поддерживаются cd, pwd, export, clear и утилиты Android)", TerminalLineKind.SYSTEM)
+            ),
+            commandHistory = _terminalState.value?.commandHistory ?: emptyList(),
+            isRunning = false,
+            lastExitCode = null
+        )
+    }
+
+    fun closeTerminal() {
+        stopTerminalProcess()
+        _terminalState.value = null
+        loadCurrentDirectory()
+    }
+
+    fun clearTerminal() {
+        _terminalState.update { it?.copy(lines = emptyList()) }
+    }
+
+    fun stopTerminalProcess() {
+        terminalJob?.cancel()
+        terminalJob = null
+        shellRunner.stopActiveProcess()
+        _terminalState.update { state ->
+            state?.let {
+                it.copy(
+                    isRunning = false,
+                    lines = if (it.isRunning) {
+                        appendTerminalLine(it.lines, "Процесс остановлен пользователем", TerminalLineKind.SYSTEM)
+                    } else {
+                        it.lines
+                    }
+                )
+            }
+        }
+    }
+
+    fun runScriptInBuiltinTerminal(scriptPath: String, saveIfEditorDirty: Boolean = false) {
+        if (saveIfEditorDirty) {
+            saveEditorSyncIfNeeded(scriptPath) {
+                executeScriptInBuiltinTerminal(scriptPath)
+            }
+        } else {
+            executeScriptInBuiltinTerminal(scriptPath)
+        }
+    }
+
+    private fun executeScriptInBuiltinTerminal(scriptPath: String) {
+        val file = File(scriptPath)
+        if (!file.exists() || !file.isFile) {
+            emitMessage("Скрипт не найден")
+            return
+        }
+        val parentDir = file.parentFile ?: File(_explorerState.value.currentDirectory)
+        openTerminalInDirectory(parentDir.absolutePath)
+
+        val ext = FileTypeDetector.extractExtension(file.name)
+        if (ext in setOf("py", "js", "mjs", "rb", "pl", "lua")) {
+            _terminalState.update { state ->
+                state?.copy(
+                    lines = appendTerminalLine(
+                        state.lines,
+                        "Примечание: во встроенной оболочке Android обычно нет интерпретатора .$ext — при ошибке используйте запуск в Termux.",
+                        TerminalLineKind.SYSTEM
+                    )
+                )
+            }
+        }
+
+        val cmd = shellRunner.buildScriptCommand(file)
+        runTerminalCommand(cmd)
+    }
+
+    fun runTerminalCommand(rawCommand: String) {
+        val trimmed = rawCommand.trim()
+        if (trimmed.isEmpty()) return
+
+        val currentTerminal = _terminalState.value ?: return
+        if (currentTerminal.isRunning) {
+            emitMessage("Дождитесь завершения текущей команды или нажмите Стоп")
+            return
+        }
+
+        val session = shellSession ?: ShellSession(
+            File(currentTerminal.workingDirectory),
+            StorageHelper.getPrimaryRoot()
+        ).also { shellSession = it }
+
+        val updatedHistory = (listOf(trimmed) + currentTerminal.commandHistory.filterNot { it == trimmed }).take(50)
+        _terminalState.update { state ->
+            state?.copy(
+                lines = appendTerminalLine(state.lines, "$ $trimmed", TerminalLineKind.COMMAND),
+                commandHistory = updatedHistory,
+                lastExitCode = null
+            )
+        }
+
+        when (val builtin = session.tryHandleBuiltin(trimmed)) {
+            BuiltinResult.Clear -> {
+                _terminalState.update { it?.copy(lines = emptyList()) }
+                return
+            }
+            BuiltinResult.Silent -> return
+            is BuiltinResult.Output -> {
+                _terminalState.update { state ->
+                    state?.copy(lines = appendTerminalLine(state.lines, builtin.text, TerminalLineKind.STDOUT))
+                }
+                return
+            }
+            is BuiltinResult.DirectoryChanged -> {
+                _terminalState.update { state ->
+                    state?.copy(
+                        workingDirectory = builtin.newDir.absolutePath,
+                        lines = appendTerminalLine(state.lines, builtin.newDir.absolutePath, TerminalLineKind.SYSTEM)
+                    )
+                }
+                return
+            }
+            is BuiltinResult.Error -> {
+                _terminalState.update { state ->
+                    state?.copy(
+                        lines = appendTerminalLine(state.lines, builtin.message, TerminalLineKind.STDERR),
+                        lastExitCode = 1
+                    )
+                }
+                return
+            }
+            null -> Unit
+        }
+
+        _terminalState.update { it?.copy(isRunning = true) }
+        terminalJob = viewModelScope.launch {
+            val result = shellRunner.runCommand(
+                command = trimmed,
+                workingDir = session.currentDirectory,
+                extraEnv = session.envVars,
+                onStdout = { line ->
+                    _terminalState.update { state ->
+                        state?.copy(lines = appendTerminalLine(state.lines, line, TerminalLineKind.STDOUT))
+                    }
+                },
+                onStderr = { line ->
+                    _terminalState.update { state ->
+                        state?.copy(lines = appendTerminalLine(state.lines, line, TerminalLineKind.STDERR))
+                    }
+                }
+            )
+            result.fold(
+                onSuccess = { exitCode ->
+                    _terminalState.update { state ->
+                        state?.copy(
+                            isRunning = false,
+                            lastExitCode = exitCode,
+                            lines = appendTerminalLine(state.lines, "[Код завершения: $exitCode]", TerminalLineKind.SYSTEM)
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _terminalState.update { state ->
+                        state?.copy(
+                            isRunning = false,
+                            lastExitCode = -1,
+                            lines = appendTerminalLine(
+                                state.lines,
+                                err.message ?: "Ошибка запуска команды",
+                                TerminalLineKind.STDERR
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun sendTerminalInput(input: String) {
+        val currentTerminal = _terminalState.value ?: return
+        if (!currentTerminal.isRunning) return
+        viewModelScope.launch {
+            val ok = shellRunner.sendInputLine(input)
+            if (ok) {
+                _terminalState.update { state ->
+                    state?.copy(lines = appendTerminalLine(state.lines, "> $input", TerminalLineKind.COMMAND))
+                }
+            } else {
+                emitMessage("Поток ввода процесса закрыт")
+            }
+        }
+    }
+
+    fun saveTerminalLogToFile() {
+        val state = _terminalState.value ?: return
+        val dir = File(state.workingDirectory)
+        val content = state.lines.joinToString("\n") { it.text }
+        val fileName = "terminal-log-${System.currentTimeMillis()}.txt"
+        viewModelScope.launch {
+            val target = File(dir, fileName)
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.writeTextFile(
+                    file = target,
+                    content = content,
+                    encoding = TextEncoding.UTF_8,
+                    lineEnding = LineEnding.LF
+                )
+            }
+            result.fold(
+                onSuccess = {
+                    loadCurrentDirectory()
+                    emitMessage("Лог сохранён: ${target.name}")
+                },
+                onFailure = { emitMessage(it.message ?: "Не удалось сохранить лог") }
+            )
+        }
+    }
+
+    private fun saveEditorSyncIfNeeded(targetPath: String, onSaved: () -> Unit) {
+        val current = _editorState.value
+        if (current == null || current.filePath != targetPath || !current.isDirty) {
+            onSaved()
+            return
+        }
+        viewModelScope.launch {
+            _editorState.update { it?.copy(isSaving = true) }
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.writeTextFile(
+                    file = File(targetPath),
+                    content = current.value.text,
+                    encoding = current.encoding,
+                    lineEnding = current.lineEnding
+                )
+            }
+            result.fold(
+                onSuccess = {
+                    _editorState.update { state ->
+                        state?.copy(
+                            isSaving = false,
+                            originalText = state.value.text,
+                            originalEncoding = state.encoding,
+                            originalLineEnding = state.lineEnding
+                        )
+                    }
+                    loadCurrentDirectory()
+                    onSaved()
+                },
+                onFailure = { err ->
+                    _editorState.update { it?.copy(isSaving = false) }
+                    emitMessage(err.message ?: "Ошибка сохранения перед запуском")
+                }
+            )
+        }
+    }
+
+    private fun newTerminalLine(text: String, kind: TerminalLineKind): TerminalLine {
+        val id = nextTerminalLineId++
+        return TerminalLine(id = id, text = text, kind = kind)
+    }
+
+    private fun appendTerminalLine(
+        existing: List<TerminalLine>,
+        text: String,
+        kind: TerminalLineKind
+    ): List<TerminalLine> {
+        val updated = existing + newTerminalLine(text, kind)
+        return if (updated.size > MAX_TERMINAL_LINES) {
+            updated.takeLast(MAX_TERMINAL_LINES)
+        } else {
+            updated
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        shellRunner.stopActiveProcess()
+    }
+
+    companion object {
+        private const val MAX_TERMINAL_LINES = 2000
     }
 }

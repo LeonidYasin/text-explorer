@@ -4,11 +4,17 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 
 class FileTypeDetectorTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun `detects dotfiles and known text names`() {
@@ -56,5 +62,24 @@ class FileTypeDetectorTest {
         val decoded = FileTypeDetector.decodeBytes(raw)
         assertEquals(TextEncoding.WINDOWS_1251, decoded.encoding)
         assertEquals("Привет мир\nСтрока 2", decoded.text)
+    }
+
+    @Test
+    fun `detects apk and runnable scripts including shebang`() {
+        assertTrue(FileTypeDetector.isApkFile("release.APK"))
+        assertFalse(FileTypeDetector.isApkFile("notes.txt"))
+
+        assertTrue(FileTypeDetector.isScriptName("deploy.sh"))
+        assertTrue(FileTypeDetector.isScriptName("tool.py"))
+        assertFalse(FileTypeDetector.isScriptName("readme.md"))
+
+        val shebangFile = File(tempFolder.root, ".hidden_runner").apply {
+            writeText("#!/system/bin/sh\necho hi\n")
+        }
+        val plainText = File(tempFolder.root, "plain").apply {
+            writeText("just text\n")
+        }
+        assertTrue(FileTypeDetector.isRunnableScript(shebangFile))
+        assertFalse(FileTypeDetector.isRunnableScript(plainText))
     }
 }

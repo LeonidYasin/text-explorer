@@ -1,6 +1,7 @@
 package com.textexplorer.app.data.files
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -11,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
@@ -104,6 +106,99 @@ object StorageHelper {
             result.add(segment to acc)
         }
         return result
+    }
+
+    enum class InstallApkResult {
+        LAUNCHED_INSTALLER,
+        NEEDS_PERMISSION
+    }
+
+    fun resolveMimeType(file: File): String {
+        val ext = FileTypeDetector.extractExtension(file.name)
+        if (ext == "apk") return "application/vnd.android.package-archive"
+        if (ext.isNotEmpty()) {
+            val fromMap = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            if (!fromMap.isNullOrBlank()) return fromMap
+        }
+        return if (FileTypeDetector.isLikelyTextFile(file)) "text/plain" else "*/*"
+    }
+
+    fun openWithSystemApp(
+        context: Context,
+        file: File,
+        forceChooser: Boolean = false
+    ): Result<Unit> = runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val mime = resolveMimeType(file)
+        val baseIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (forceChooser) {
+            val chooser = Intent.createChooser(baseIntent, "Открыть с помощью").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+        } else {
+            try {
+                context.startActivity(baseIntent)
+            } catch (_: ActivityNotFoundException) {
+                val fallback = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "*/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val chooser = Intent.createChooser(fallback, "Открыть с помощью").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+            }
+        }
+    }
+
+    fun canInstallPackages(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun createUnknownAppSourcesIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(
+                Settings.ACTION_SECURITY_SETTINGS
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
+    fun installApk(context: Context, apkFile: File): Result<InstallApkResult> = runCatching {
+        if (!canInstallPackages(context)) {
+            return@runCatching InstallApkResult.NEEDS_PERMISSION
+        }
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        InstallApkResult.LAUNCHED_INSTALLER
     }
 
     fun shareFile(context: Context, file: File): Result<Unit> = runCatching {

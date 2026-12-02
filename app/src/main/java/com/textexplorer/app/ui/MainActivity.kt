@@ -21,8 +21,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.textexplorer.app.data.files.StorageHelper
+import com.textexplorer.app.data.shell.TermuxHelper
 import com.textexplorer.app.ui.editor.EditorScreen
 import com.textexplorer.app.ui.explorer.ExplorerScreen
+import com.textexplorer.app.ui.terminal.TerminalScreen
 import com.textexplorer.app.ui.theme.TextExplorerTheme
 import kotlinx.coroutines.launch
 
@@ -38,6 +40,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val explorerState by viewModel.explorerState.collectAsStateWithLifecycle()
             val editorState by viewModel.editorState.collectAsStateWithLifecycle()
+            val terminalState by viewModel.terminalState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
             val context = LocalContext.current
@@ -46,6 +49,12 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.RequestMultiplePermissions()
             ) {
                 viewModel.refreshPermissionAndReload()
+            }
+
+            val termuxPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                viewModel.onTermuxPermissionResult(granted)
             }
 
             val openDocumentLauncher = rememberLauncherForActivityResult(
@@ -64,94 +73,139 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(Unit) {
+                viewModel.actionEvents.collect { event ->
+                    when (event) {
+                        UiActionEvent.RequestUnknownAppSourcesPermission -> {
+                            context.startActivity(StorageHelper.createUnknownAppSourcesIntent(context))
+                        }
+                        UiActionEvent.RequestTermuxPermission -> {
+                            termuxPermissionLauncher.launch(TermuxHelper.TERMUX_RUN_COMMAND_PERMISSION)
+                        }
+                    }
+                }
+            }
+
             TextExplorerTheme(themeMode = explorerState.themeMode) {
+                val activeTerminal = terminalState
                 val activeEditor = editorState
-                if (activeEditor != null) {
-                    EditorScreen(
-                        state = activeEditor,
-                        snackbarHostState = snackbarHostState,
-                        onBackRequest = viewModel::requestCloseEditor,
-                        onValueChange = viewModel::onEditorValueChange,
-                        onSave = viewModel::saveEditorFile,
-                        onSaveAs = viewModel::saveEditorFileAs,
-                        onUndo = viewModel::undo,
-                        onRedo = viewModel::redo,
-                        onInsertSnippet = viewModel::insertSnippet,
-                        onToggleFindBar = viewModel::toggleFindBar,
-                        onFindQueryChange = viewModel::onFindQueryChange,
-                        onReplaceQueryChange = viewModel::onReplaceQueryChange,
-                        onToggleMatchCase = viewModel::toggleMatchCase,
-                        onNextMatch = viewModel::nextMatch,
-                        onPrevMatch = viewModel::prevMatch,
-                        onReplaceCurrent = viewModel::replaceCurrentMatch,
-                        onReplaceAll = viewModel::replaceAllMatches,
-                        onGoToLine = viewModel::goToLine,
-                        onAdjustFontSize = viewModel::adjustFontSize,
-                        onToggleMonospace = viewModel::toggleMonospace,
-                        onToggleWordWrap = viewModel::toggleWordWrap,
-                        onToggleLineNumbers = viewModel::toggleLineNumbers,
-                        onToggleSymbolBar = viewModel::toggleSymbolBar,
-                        onSetTargetEncoding = viewModel::setTargetEncoding,
-                        onReloadWithEncoding = viewModel::reloadEditorWithEncoding,
-                        onSetLineEnding = viewModel::setTargetLineEnding,
-                        onDismissDiscardDialog = viewModel::dismissDiscardDialog,
-                        onDiscardAndClose = viewModel::discardAndCloseEditor,
-                        onSaveAndClose = viewModel::saveAndCloseEditor,
-                        onShowToast = { msg ->
-                            scope.launch { snackbarHostState.showSnackbar(msg) }
-                        }
-                    )
-                } else {
-                    ExplorerScreen(
-                        state = explorerState,
-                        snackbarHostState = snackbarHostState,
-                        onRequestStorageAccess = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                context.startActivity(StorageHelper.createAllFilesAccessIntent(context))
-                            } else {
-                                legacyPermissionLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.READ_EXTERNAL_STORAGE,
-                                        Manifest.permission.WRITE_EXTERNAL_STORAGE
-                                    )
-                                )
+                when {
+                    activeTerminal != null -> {
+                        TerminalScreen(
+                            state = activeTerminal,
+                            isTermuxInstalled = explorerState.isTermuxInstalled,
+                            snackbarHostState = snackbarHostState,
+                            onClose = viewModel::closeTerminal,
+                            onRunCommand = viewModel::runTerminalCommand,
+                            onSendStdin = viewModel::sendTerminalInput,
+                            onStopProcess = viewModel::stopTerminalProcess,
+                            onClear = viewModel::clearTerminal,
+                            onSaveLog = viewModel::saveTerminalLogToFile,
+                            onOpenInTermux = viewModel::openDirectoryInTermux,
+                            onShowToast = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
                             }
-                        },
-                        onOpenDirectory = viewModel::openDirectory,
-                        onNavigateUp = viewModel::navigateUp,
-                        onRefresh = viewModel::loadCurrentDirectory,
-                        onToggleShowHidden = viewModel::toggleShowHidden,
-                        onSetSortOption = viewModel::setSortOption,
-                        onSetFilter = viewModel::setFilter,
-                        onSearchQueryChange = viewModel::setSearchQuery,
-                        onToggleRecursiveSearch = viewModel::toggleRecursiveSearch,
-                        onEntryClick = viewModel::onEntryClick,
-                        onOpenAsTextForce = { entry -> viewModel.openFileInEditor(entry.path) },
-                        onToggleSelection = viewModel::toggleSelection,
-                        onSelectAll = viewModel::selectAllVisible,
-                        onClearSelection = viewModel::clearSelection,
-                        onCreateFile = { name -> viewModel.createNewFile(name, openAfterCreate = true) },
-                        onCreateFolder = viewModel::createNewFolder,
-                        onRenameEntry = viewModel::renameEntry,
-                        onDuplicateEntry = viewModel::duplicateEntry,
-                        onDeletePaths = viewModel::deletePaths,
-                        onCopyToClipboard = viewModel::copyToClipboard,
-                        onPasteClipboard = viewModel::pasteClipboard,
-                        onClearClipboard = viewModel::clearClipboard,
-                        onToggleCurrentBookmark = viewModel::toggleCurrentDirectoryBookmark,
-                        onRemoveBookmark = viewModel::removeBookmark,
-                        onClearRecents = viewModel::clearRecentFiles,
-                        onOpenRecentFile = { path -> viewModel.openFileInEditor(path) },
-                        onSetThemeMode = viewModel::setThemeMode,
-                        onOpenSystemDocumentPicker = {
-                            openDocumentLauncher.launch(arrayOf("text/*", "*/*"))
-                        },
-                        onDismissOpenConfirm = viewModel::dismissOpenConfirm,
-                        onConfirmPendingOpen = viewModel::confirmPendingOpen,
-                        onShowToast = { msg ->
-                            scope.launch { snackbarHostState.showSnackbar(msg) }
-                        }
-                    )
+                        )
+                    }
+                    activeEditor != null -> {
+                        EditorScreen(
+                            state = activeEditor,
+                            isTermuxInstalled = explorerState.isTermuxInstalled,
+                            snackbarHostState = snackbarHostState,
+                            onBackRequest = viewModel::requestCloseEditor,
+                            onValueChange = viewModel::onEditorValueChange,
+                            onSave = viewModel::saveEditorFile,
+                            onSaveAs = viewModel::saveEditorFileAs,
+                            onUndo = viewModel::undo,
+                            onRedo = viewModel::redo,
+                            onInsertSnippet = viewModel::insertSnippet,
+                            onToggleFindBar = viewModel::toggleFindBar,
+                            onFindQueryChange = viewModel::onFindQueryChange,
+                            onReplaceQueryChange = viewModel::onReplaceQueryChange,
+                            onToggleMatchCase = viewModel::toggleMatchCase,
+                            onNextMatch = viewModel::nextMatch,
+                            onPrevMatch = viewModel::prevMatch,
+                            onReplaceCurrent = viewModel::replaceCurrentMatch,
+                            onReplaceAll = viewModel::replaceAllMatches,
+                            onGoToLine = viewModel::goToLine,
+                            onAdjustFontSize = viewModel::adjustFontSize,
+                            onToggleMonospace = viewModel::toggleMonospace,
+                            onToggleWordWrap = viewModel::toggleWordWrap,
+                            onToggleLineNumbers = viewModel::toggleLineNumbers,
+                            onToggleSymbolBar = viewModel::toggleSymbolBar,
+                            onSetTargetEncoding = viewModel::setTargetEncoding,
+                            onReloadWithEncoding = viewModel::reloadEditorWithEncoding,
+                            onSetLineEnding = viewModel::setTargetLineEnding,
+                            onDismissDiscardDialog = viewModel::dismissDiscardDialog,
+                            onDiscardAndClose = viewModel::discardAndCloseEditor,
+                            onSaveAndClose = viewModel::saveAndCloseEditor,
+                            onRunScript = { path -> viewModel.runScriptInBuiltinTerminal(path, saveIfEditorDirty = true) },
+                            onRunScriptInTermux = { path -> viewModel.runScriptInTermux(path, saveIfEditorDirty = true) },
+                            onOpenTerminalInDir = viewModel::openTerminalInDirectory,
+                            onOpenDirInTermux = viewModel::openDirectoryInTermux,
+                            onShowToast = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
+                        )
+                    }
+                    else -> {
+                        ExplorerScreen(
+                            state = explorerState,
+                            snackbarHostState = snackbarHostState,
+                            onRequestStorageAccess = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    context.startActivity(StorageHelper.createAllFilesAccessIntent(context))
+                                } else {
+                                    legacyPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                                            Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                        )
+                                    )
+                                }
+                            },
+                            onOpenDirectory = viewModel::openDirectory,
+                            onNavigateUp = viewModel::navigateUp,
+                            onRefresh = viewModel::loadCurrentDirectory,
+                            onToggleShowHidden = viewModel::toggleShowHidden,
+                            onSetSortOption = viewModel::setSortOption,
+                            onSetFilter = viewModel::setFilter,
+                            onSearchQueryChange = viewModel::setSearchQuery,
+                            onToggleRecursiveSearch = viewModel::toggleRecursiveSearch,
+                            onEntryClick = viewModel::onEntryClick,
+                            onOpenAsTextForce = { entry -> viewModel.openFileInEditor(entry.path) },
+                            onToggleSelection = viewModel::toggleSelection,
+                            onSelectAll = viewModel::selectAllVisible,
+                            onClearSelection = viewModel::clearSelection,
+                            onCreateFile = { name -> viewModel.createNewFile(name, openAfterCreate = true) },
+                            onCreateFolder = viewModel::createNewFolder,
+                            onRenameEntry = viewModel::renameEntry,
+                            onDuplicateEntry = viewModel::duplicateEntry,
+                            onDeletePaths = viewModel::deletePaths,
+                            onCopyToClipboard = viewModel::copyToClipboard,
+                            onPasteClipboard = viewModel::pasteClipboard,
+                            onClearClipboard = viewModel::clearClipboard,
+                            onToggleCurrentBookmark = viewModel::toggleCurrentDirectoryBookmark,
+                            onRemoveBookmark = viewModel::removeBookmark,
+                            onClearRecents = viewModel::clearRecentFiles,
+                            onOpenRecentFile = { path -> viewModel.openFileInEditor(path) },
+                            onSetThemeMode = viewModel::setThemeMode,
+                            onOpenSystemDocumentPicker = {
+                                openDocumentLauncher.launch(arrayOf("text/*", "*/*"))
+                            },
+                            onOpenTerminalHere = viewModel::openTerminalInDirectory,
+                            onOpenInTermux = viewModel::openDirectoryInTermux,
+                            onRunScript = { path -> viewModel.runScriptInBuiltinTerminal(path, saveIfEditorDirty = false) },
+                            onRunScriptInTermux = { path -> viewModel.runScriptInTermux(path, saveIfEditorDirty = false) },
+                            onOpenWithSystem = viewModel::openFileWithSystem,
+                            onInstallApk = viewModel::installApkFile,
+                            onDismissOpenConfirm = viewModel::dismissOpenConfirm,
+                            onConfirmPendingOpen = viewModel::confirmPendingOpen,
+                            onShowToast = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
+                        )
+                    }
                 }
             }
         }

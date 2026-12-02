@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CheckCircle
@@ -45,10 +46,13 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -131,6 +135,12 @@ fun ExplorerScreen(
     onOpenRecentFile: (String) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onOpenSystemDocumentPicker: () -> Unit,
+    onOpenTerminalHere: (String) -> Unit,
+    onOpenInTermux: (String) -> Unit,
+    onRunScript: (String) -> Unit,
+    onRunScriptInTermux: (String) -> Unit,
+    onOpenWithSystem: (String, Boolean) -> Unit,
+    onInstallApk: (String) -> Unit,
     onDismissOpenConfirm: () -> Unit,
     onConfirmPendingOpen: () -> Unit,
     onShowToast: (String) -> Unit
@@ -254,6 +264,9 @@ fun ExplorerScreen(
                                 tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        IconButton(onClick = { onOpenTerminalHere(state.currentDirectory) }) {
+                            Icon(Icons.Default.Terminal, contentDescription = "Терминал здесь")
+                        }
                         IconButton(onClick = { showBookmarksSheet = true }) {
                             Icon(Icons.Default.Bookmarks, contentDescription = "Закладки и недавние")
                         }
@@ -265,6 +278,25 @@ fun ExplorerScreen(
                                 expanded = showOverflowMenu,
                                 onDismissRequest = { showOverflowMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Терминал в этой папке") },
+                                    leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenTerminalHere(state.currentDirectory)
+                                    }
+                                )
+                                if (state.isTermuxInstalled) {
+                                    DropdownMenuItem(
+                                        text = { Text("Открыть папку в Termux") },
+                                        leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onOpenInTermux(state.currentDirectory)
+                                        }
+                                    )
+                                }
+                                HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Сортировка (${state.sortOption.label})") },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null) },
@@ -498,11 +530,18 @@ fun ExplorerScreen(
                                     entry = entry,
                                     isSelected = isSelected,
                                     inSelectionMode = inSelectionMode,
+                                    isTermuxInstalled = state.isTermuxInstalled,
                                     showParentSubpath = state.isRecursiveSearch && state.searchQuery.isNotBlank(),
                                     currentDir = state.currentDirectory,
                                     onClick = { onEntryClick(entry) },
                                     onLongClick = { onToggleSelection(entry.path) },
                                     onOpenAsText = { onOpenAsTextForce(entry) },
+                                    onOpenWithSystem = { chooser -> onOpenWithSystem(entry.path, chooser) },
+                                    onInstallApk = { onInstallApk(entry.path) },
+                                    onRunScript = { onRunScript(entry.path) },
+                                    onRunScriptInTermux = { onRunScriptInTermux(entry.path) },
+                                    onOpenTerminalHere = { onOpenTerminalHere(entry.path) },
+                                    onOpenInTermux = { onOpenInTermux(entry.path) },
                                     onRename = { renameTarget = entry },
                                     onDuplicate = { onDuplicateEntry(entry.path) },
                                     onCopy = { onCopyToClipboard(listOf(entry.path), ClipboardOperation.COPY) },
@@ -587,7 +626,9 @@ fun ExplorerScreen(
         PendingOpenConfirmDialog(
             pending = pending,
             onDismiss = onDismissOpenConfirm,
-            onConfirm = onConfirmPendingOpen
+            onInstallApk = { onInstallApk(pending.entry.path) },
+            onOpenWithSystem = { chooser -> onOpenWithSystem(pending.entry.path, chooser) },
+            onOpenAsText = onConfirmPendingOpen
         )
     }
 
@@ -795,11 +836,18 @@ private fun FileEntryRow(
     entry: FileEntry,
     isSelected: Boolean,
     inSelectionMode: Boolean,
+    isTermuxInstalled: Boolean,
     showParentSubpath: Boolean,
     currentDir: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpenAsText: () -> Unit,
+    onOpenWithSystem: (Boolean) -> Unit,
+    onInstallApk: () -> Unit,
+    onRunScript: () -> Unit,
+    onRunScriptInTermux: () -> Unit,
+    onOpenTerminalHere: () -> Unit,
+    onOpenInTermux: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
     onCopy: () -> Unit,
@@ -819,6 +867,8 @@ private fun FileEntryRow(
 
     val icon = when {
         entry.isDirectory -> Icons.Default.Folder
+        entry.isApk -> Icons.Default.Android
+        entry.isScript -> Icons.Default.Terminal
         entry.extension in setOf("kt", "kts", "java", "py", "js", "ts", "json", "xml", "yaml", "yml", "sh", "html", "css", "c", "cpp", "rs", "go") -> Icons.Default.Code
         entry.isLikelyText -> Icons.Default.Description
         else -> Icons.AutoMirrored.Filled.InsertDriveFile
@@ -826,6 +876,8 @@ private fun FileEntryRow(
 
     val iconTint = when {
         entry.isDirectory -> MaterialTheme.colorScheme.primary
+        entry.isApk -> MaterialTheme.colorScheme.tertiary
+        entry.isScript -> MaterialTheme.colorScheme.secondary
         entry.isLikelyText -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -953,7 +1005,72 @@ private fun FileEntryRow(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
-                    if (!entry.isDirectory) {
+                    if (entry.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text("Открыть терминал здесь") },
+                            leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenTerminalHere()
+                            }
+                        )
+                        if (isTermuxInstalled) {
+                            DropdownMenuItem(
+                                text = { Text("Открыть в Termux") },
+                                leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenInTermux()
+                                }
+                            )
+                        }
+                        HorizontalDivider()
+                    } else {
+                        if (entry.isApk) {
+                            DropdownMenuItem(
+                                text = { Text("Установить APK") },
+                                leadingIcon = { Icon(Icons.Default.Android, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onInstallApk()
+                                }
+                            )
+                        }
+                        if (entry.isScript) {
+                            DropdownMenuItem(
+                                text = { Text("Выполнить скрипт") },
+                                leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRunScript()
+                                }
+                            )
+                            if (isTermuxInstalled) {
+                                DropdownMenuItem(
+                                    text = { Text("Выполнить в Termux") },
+                                    leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRunScriptInTermux()
+                                    }
+                                )
+                            }
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Открыть в приложении") },
+                            leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenWithSystem(false)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Открыть с помощью…") },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenWithSystem(true)
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Открыть как текст") },
                             onClick = {
@@ -961,6 +1078,7 @@ private fun FileEntryRow(
                                 onOpenAsText()
                             }
                         )
+                        HorizontalDivider()
                     }
                     DropdownMenuItem(
                         text = { Text("Переименовать") },

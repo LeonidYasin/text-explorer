@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkRemove
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -276,25 +278,70 @@ private fun DetailLine(label: String, value: String) {
 fun PendingOpenConfirmDialog(
     pending: PendingOpenConfirm,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onInstallApk: () -> Unit,
+    onOpenWithSystem: (forceChooser: Boolean) -> Unit,
+    onOpenAsText: () -> Unit
 ) {
-    val message = buildString {
-        if (pending.isBinaryWarning) {
-            append("Файл «${pending.entry.name}» похож на бинарный. ")
-        }
-        if (pending.isLargeWarning) {
-            append("Размер файла (${StorageHelper.formatSize(pending.entry.sizeBytes)}) больше 2 МБ, открытие может занять время. ")
-        }
-        append("Открыть его в текстовом редакторе?")
+    val entry = pending.entry
+    val title = when {
+        entry.isApk -> "APK-пакет"
+        pending.isBinaryWarning -> "Открыть файл"
+        else -> "Крупный текстовый файл"
+    }
+    val subtitle = when {
+        entry.isApk -> "Файл «${entry.name}» (${StorageHelper.formatSize(entry.sizeBytes)})."
+        pending.isBinaryWarning -> "Файл «${entry.name}» (${StorageHelper.formatSize(entry.sizeBytes)}) не похож на обычный текст."
+        else -> "Размер «${entry.name}» — ${StorageHelper.formatSize(entry.sizeBytes)} (>2 МБ), открытие в редакторе может занять время."
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Подтверждение открытия") },
-        text = { Text(message) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text("Открыть") }
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(subtitle, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(6.dp))
+                if (entry.isApk) {
+                    ListItem(
+                        headlineContent = { Text("Установить APK") },
+                        leadingContent = {
+                            Icon(
+                                Icons.Default.Android,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        modifier = Modifier.clickable(onClick = onInstallApk)
+                    )
+                }
+                ListItem(
+                    headlineContent = { Text("Открыть в приложении") },
+                    leadingContent = {
+                        Icon(
+                            Icons.Default.OpenInNew,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier.clickable { onOpenWithSystem(false) }
+                )
+                ListItem(
+                    headlineContent = { Text("Открыть с помощью…") },
+                    leadingContent = {
+                        Icon(Icons.Default.OpenInNew, contentDescription = null)
+                    },
+                    modifier = Modifier.clickable { onOpenWithSystem(true) }
+                )
+                ListItem(
+                    headlineContent = { Text("Открыть как текст") },
+                    leadingContent = {
+                        Icon(Icons.Default.Description, contentDescription = null)
+                    },
+                    modifier = Modifier.clickable(onClick = onOpenAsText)
+                )
+            }
         },
+        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Отмена") }
         }

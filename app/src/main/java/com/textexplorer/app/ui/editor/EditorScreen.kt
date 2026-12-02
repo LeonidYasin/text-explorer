@@ -37,10 +37,13 @@ import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAs
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -120,6 +123,7 @@ private val quickSymbols = listOf(
 @Composable
 fun EditorScreen(
     state: EditorUiState,
+    isTermuxInstalled: Boolean,
     snackbarHostState: SnackbarHostState,
     onBackRequest: () -> Unit,
     onValueChange: (TextFieldValue) -> Unit,
@@ -148,10 +152,15 @@ fun EditorScreen(
     onDismissDiscardDialog: () -> Unit,
     onDiscardAndClose: () -> Unit,
     onSaveAndClose: () -> Unit,
+    onRunScript: (String) -> Unit,
+    onRunScriptInTermux: (String) -> Unit,
+    onOpenTerminalInDir: (String) -> Unit,
+    onOpenDirInTermux: (String) -> Unit,
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
     var showMenu by remember { mutableStateOf(false) }
+    var showRunMenu by remember { mutableStateOf(false) }
     var showSaveAsDialog by remember { mutableStateOf(false) }
     var showGoToLineDialog by remember { mutableStateOf(false) }
     var showEncodingDialog by remember { mutableStateOf(false) }
@@ -222,6 +231,44 @@ fun EditorScreen(
                     }
                     IconButton(onClick = onRedo, enabled = state.canRedo) {
                         Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Повторить")
+                    }
+                    if (state.isScript && state.filePath != null) {
+                        Box {
+                            IconButton(onClick = {
+                                if (isTermuxInstalled) {
+                                    showRunMenu = true
+                                } else {
+                                    onRunScript(state.filePath)
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "Запустить скрипт",
+                                    tint = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showRunMenu,
+                                onDismissRequest = { showRunMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Во встроенном терминале") },
+                                    leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
+                                    onClick = {
+                                        showRunMenu = false
+                                        onRunScript(state.filePath)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("В Termux") },
+                                    leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                                    onClick = {
+                                        showRunMenu = false
+                                        onRunScriptInTermux(state.filePath)
+                                    }
+                                )
+                            }
+                        }
                     }
                     IconButton(
                         onClick = {
@@ -358,6 +405,27 @@ fun EditorScreen(
                                 }
                             )
                             if (state.filePath != null) {
+                                val parentDir = File(state.filePath).parent
+                                if (parentDir != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Терминал в папке файла") },
+                                        leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null) },
+                                        onClick = {
+                                            showMenu = false
+                                            onOpenTerminalInDir(parentDir)
+                                        }
+                                    )
+                                    if (isTermuxInstalled) {
+                                        DropdownMenuItem(
+                                            text = { Text("Открыть папку в Termux") },
+                                            leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                                            onClick = {
+                                                showMenu = false
+                                                onOpenDirInTermux(parentDir)
+                                            }
+                                        )
+                                    }
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Поделиться") },
                                     leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
