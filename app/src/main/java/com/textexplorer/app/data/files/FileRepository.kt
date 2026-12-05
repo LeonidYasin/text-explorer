@@ -85,13 +85,7 @@ object FileRepository {
         rawFiles.asSequence()
             .map { toFileEntry(it) }
             .filter { entry ->
-                if (!showHidden && entry.isHidden) return@filter false
-                when (filter) {
-                    FileFilter.ALL -> true
-                    FileFilter.DIRECTORIES -> entry.isDirectory
-                    FileFilter.TEXT_FILES -> !entry.isDirectory && entry.isLikelyText
-                    FileFilter.HIDDEN_ONLY -> entry.isHidden
-                }
+                (showHidden || !entry.isHidden) && matchesFilter(entry, filter)
             }
             .filter { entry ->
                 trimmedQuery.isEmpty() || entry.name.contains(trimmedQuery, ignoreCase = true)
@@ -104,6 +98,9 @@ object FileRepository {
         rootDirectory: File,
         query: String,
         showHidden: Boolean,
+        sortOption: SortOption = SortOption.NAME_ASC,
+        filter: FileFilter = FileFilter.ALL,
+        folderSizes: Map<String, Long> = emptyMap(),
         maxResults: Int = 300
     ): Result<List<FileEntry>> = runCatching {
         val trimmed = query.trim()
@@ -122,7 +119,7 @@ object FileRepository {
             for (child in children) {
                 val entry = toFileEntry(child)
                 if (!showHidden && entry.isHidden) continue
-                if (entry.name.contains(trimmed, ignoreCase = true)) {
+                if (matchesFilter(entry, filter) && entry.name.contains(trimmed, ignoreCase = true)) {
                     results.add(entry)
                     if (results.size >= maxResults) break
                 }
@@ -131,7 +128,15 @@ object FileRepository {
                 }
             }
         }
-        results.sortedWith(entryComparator(SortOption.NAME_ASC))
+        results.sortedWith(entryComparator(sortOption, folderSizes))
+    }
+
+    private fun matchesFilter(entry: FileEntry, filter: FileFilter): Boolean = when (filter) {
+        FileFilter.ALL -> true
+        FileFilter.FILES -> !entry.isDirectory
+        FileFilter.DIRECTORIES -> entry.isDirectory
+        FileFilter.TEXT_FILES -> !entry.isDirectory && entry.isLikelyText
+        FileFilter.HIDDEN_ONLY -> entry.isHidden
     }
 
     fun validateEntryName(name: String): String? {
@@ -283,6 +288,9 @@ object FileRepository {
             }
             processed++
         }
+        if (processed == 0 && operation == ClipboardOperation.MOVE && sources.isNotEmpty()) {
+            throw IOException("Объекты уже находятся в этой папке — выберите другую")
+        }
         processed
     }
 
@@ -380,23 +388,59 @@ object FileRepository {
         folderSizes: Map<String, Long> = emptyMap()
     ): Comparator<FileEntry> {
         val dirFirst = compareByDescending<FileEntry> { it.isDirectory }
+        val nameAsc = Comparator<FileEntry> { a, b -> compareNamesNaturally(a.name, b.name) }
         val secondary: Comparator<FileEntry> = when (sortOption) {
-            SortOption.NAME_ASC -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            SortOption.NAME_DESC -> compareByDescending(String.CASE_INSENSITIVE_ORDER) { it.name }
-            SortOption.MODIFIED_DESC -> compareByDescending<FileEntry> { it.lastModifiedMs }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            SortOption.MODIFIED_ASC -> compareBy<FileEntry> { it.lastModifiedMs }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            SortOption.NAME_ASC -> nameAsc
+            SortOption.NAME_DESC -> nameAsc.reversed()
+            SortOption.MODIFIED_DESC -> compareByDescending<FileEntry> { it.lastModifiedMs }.then(nameAsc)
+            SortOption.MODIFIED_ASC -> compareBy<FileEntry> { it.lastModifiedMs }.then(nameAsc)
             SortOption.SIZE_DESC -> compareByDescending<FileEntry> {
                 if (it.isDirectory) (folderSizes[it.path] ?: -1L) else it.sizeBytes
-            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            }.then(nameAsc)
             SortOption.SIZE_ASC -> compareBy<FileEntry> {
                 if (it.isDirectory) (folderSizes[it.path] ?: Long.MAX_VALUE) else it.sizeBytes
-            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            }.then(nameAsc)
             SortOption.TYPE_ASC -> compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.extension }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                .then(nameAsc)
         }
         return dirFirst.then(secondary)
+    }
+
+    /** Natural case-insensitive file name comparator so "file2" precedes "file10". */
+    internal fun compareNamesNaturally(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        val lenA = a.length
+        val lenB = b.length
+        while (i < lenA && j < lenB) {
+            val ca = a[i]
+            val cb = b[j]
+            if (ca in '0'..'9' && cb in '0'..'9') {
+                var startA = i
+                var startB = j
+                while (i < lenA && a[i] in '0'..'9') i++
+                while (j < lenB && b[j] in '0'..'9') j++
+                val rawLenA = i - startA
+                val rawLenB = j - startB
+                while (startA < i && a[startA] == '0') startA++
+                while (startB < j && b[startB] == '0') startB++
+                val sigLenA = i - startA
+                val sigLenB = j - startB
+                if (sigLenA != sigLenB) return sigLenA - sigLenB
+                for (k in 0 until sigLenA) {
+                    val d = a[startA + k] - b[startB + k]
+                    if (d != 0) return d
+                }
+                if (rawLenA != rawLenB) return rawLenA - rawLenB
+            } else {
+                val la = ca.uppercaseChar().lowercaseChar()
+                val lb = cb.uppercaseChar().lowercaseChar()
+                if (la != lb) return la.compareTo(lb)
+                i++
+                j++
+            }
+        }
+        return (lenA - i) - (lenB - j)
     }
 
     fun computeFolderStats(directory: File): Result<FolderStats> = runCatching {

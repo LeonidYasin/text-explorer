@@ -184,4 +184,63 @@ class FileRepositoryTest {
         val asc = FileRepository.sortEntries(desc, SortOption.SIZE_ASC, folderSizes)
         assertEquals(listOf("empty_dir", "small_dir", "big_dir"), asc.map { it.name })
     }
+
+    @Test
+    fun `filters files only without folders and sorts naturally`() {
+        val root = tempFolder.newFolder("files_only_root")
+        File(root, "subdir").mkdir()
+        File(root, ".hidden_dir").mkdir()
+        File(root, "file10.txt").writeText("10")
+        File(root, "file2.txt").writeText("2")
+        File(root, ".env").writeText("A=1")
+        File(root, "photo.bin").writeBytes(ByteArray(12))
+
+        val filesOnly = FileRepository.listDirectory(
+            directory = root,
+            showHidden = true,
+            sortOption = SortOption.NAME_ASC,
+            filter = FileFilter.FILES,
+            query = ""
+        ).getOrThrow()
+
+        assertTrue(filesOnly.none { it.isDirectory })
+        assertEquals(listOf(".env", "file2.txt", "file10.txt", "photo.bin"), filesOnly.map { it.name })
+
+        val filesOnlyNoHidden = FileRepository.listDirectory(
+            directory = root,
+            showHidden = false,
+            sortOption = SortOption.NAME_DESC,
+            filter = FileFilter.FILES,
+            query = ""
+        ).getOrThrow()
+
+        assertEquals(listOf("photo.bin", "file10.txt", "file2.txt"), filesOnlyNoHidden.map { it.name })
+    }
+
+    @Test
+    fun `recursive search respects filter and sort option and prevents same folder move`() {
+        val root = tempFolder.newFolder("search_sort_root")
+        val sub = File(root, "log_dir").apply { mkdir() }
+        val smallFile = File(root, "app_log_small.txt").apply { writeBytes(ByteArray(10)) }
+        val bigFile = File(sub, "app_log_big.bin").apply { writeBytes(ByteArray(200)) }
+
+        val filesSortedBySizeDesc = FileRepository.searchRecursive(
+            rootDirectory = root,
+            query = "log",
+            showHidden = true,
+            sortOption = SortOption.SIZE_DESC,
+            filter = FileFilter.FILES
+        ).getOrThrow()
+
+        assertEquals(listOf("app_log_big.bin", "app_log_small.txt"), filesSortedBySizeDesc.map { it.name })
+
+        val sameDirMove = FileRepository.copyOrMove(
+            sources = listOf(smallFile),
+            destinationDir = root,
+            operation = ClipboardOperation.MOVE
+        )
+        assertTrue(sameDirMove.isFailure)
+        assertTrue(smallFile.exists())
+        assertTrue(bigFile.exists())
+    }
 }

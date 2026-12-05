@@ -65,6 +65,8 @@ data class ExplorerUiState(
     val isRecursiveSearch: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val clipboard: FileClipboard? = null,
+    val isPasting: Boolean = false,
+    val showPasteDestinationDialog: Boolean = false,
     val bookmarks: List<BookmarkItem> = emptyList(),
     val recentFiles: List<RecentFileItem> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -390,7 +392,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     FileRepository.searchRecursive(
                         rootDirectory = dir,
                         query = state.searchQuery,
-                        showHidden = state.showHidden
+                        showHidden = state.showHidden,
+                        sortOption = state.sortOption,
+                        filter = state.filter,
+                        folderSizes = folderSizeMap
                     )
                 } else {
                     FileRepository.listDirectory(
@@ -418,7 +423,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             canNavigateUp = true
                         )
                     }
-                    if (state.sortOption == SortOption.SIZE_DESC || state.sortOption == SortOption.SIZE_ASC) {
+                    val currentSort = _explorerState.value.sortOption
+                    if (currentSort == SortOption.SIZE_DESC || currentSort == SortOption.SIZE_ASC) {
                         computeVisibleFolderSizes(list)
                     }
                 },
@@ -438,20 +444,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshCurrentDirectory() {
+        _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
+        loadCurrentDirectory()
+    }
+
     fun calculateAllVisibleFolderSizes() {
         val list = _explorerState.value.entries
         if (list.any { it.isDirectory }) {
-            computeVisibleFolderSizes(list)
+            computeVisibleFolderSizes(list, forceRecompute = true)
         }
     }
 
-    private fun computeVisibleFolderSizes(entries: List<FileEntry>) {
+    private fun computeVisibleFolderSizes(
+        entries: List<FileEntry>,
+        forceRecompute: Boolean = false
+    ) {
         val dirsToMeasure = entries.filter { it.isDirectory && it.canRead }
         if (dirsToMeasure.isEmpty()) return
 
         folderSizingJob?.cancel()
         folderSizingJob = viewModelScope.launch {
-            val missing = dirsToMeasure.filter { it.path !in _explorerState.value.folderStatsCache }
+            val missing = if (forceRecompute) {
+                dirsToMeasure
+            } else {
+                dirsToMeasure.filter { it.path !in _explorerState.value.folderStatsCache }
+            }
             if (missing.isEmpty()) {
                 resortWithCachedFolderSizes()
                 return@launch
@@ -567,8 +585,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createNewFolder(name: String) {
+        createFolderInDirectory(_explorerState.value.currentDirectory, name)
+    }
+
+    fun createFolderInDirectory(
+        parentPath: String,
+        name: String,
+        onCreated: ((String) -> Unit)? = null
+    ) {
         viewModelScope.launch {
-            val dir = File(_explorerState.value.currentDirectory)
+            val dir = File(parentPath)
             val result = withContext(Dispatchers.IO) {
                 FileRepository.createDirectory(dir, name)
             }
@@ -578,8 +604,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         prefs.showHiddenFiles = true
                         _explorerState.update { it.copy(showHidden = true) }
                     }
-                    loadCurrentDirectory()
+                    _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
+                    if (parentPath == _explorerState.value.currentDirectory) {
+                        loadCurrentDirectory()
+                    }
                     emitMessage("Создана папка «${created.name}»")
+                    onCreated?.invoke(created.absolutePath)
                 },
                 onFailure = { emitMessage(it.message ?: "Ошибка создания папки") }
             )
@@ -593,7 +623,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.fold(
                 onSuccess = { renamed ->
-                    _explorerState.update { it.copy(selectedPaths = emptySet()) }
+                    _explorerState.update { it.copy(selectedPaths = emptySet(), folderStatsCache = emptyMap()) }
                     loadCurrentDirectory()
                     emitMessage("Переименовано в «${renamed.name}»")
                 },
@@ -609,6 +639,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.fold(
                 onSuccess = { copy ->
+                    _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
                     loadCurrentDirectory()
                     emitMessage("Создана копия «${copy.name}»")
                 },
@@ -626,7 +657,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.fold(
                 onSuccess = { count ->
-                    _explorerState.update { it.copy(selectedPaths = emptySet()) }
+                    _explorerState.update { it.copy(selectedPaths = emptySet(), folderStatsCache = emptyMap()) }
                     loadCurrentDirectory()
                     emitMessage("Удалено объектов: $count")
                 },
@@ -637,23 +668,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun copyToClipboard(paths: Collection<String>, operation: ClipboardOperation) {
         if (paths.isEmpty()) return
+        val wasSearching = _explorerState.value.searchQuery.isNotEmpty() || _explorerState.value.isRecursiveSearch
         _explorerState.update {
             it.copy(
                 clipboard = FileClipboard(paths.toList(), operation),
-                selectedPaths = emptySet()
+                selectedPaths = emptySet(),
+                searchQuery = "",
+                isRecursiveSearch = false,
+                showPasteDestinationDialog = true
             )
         }
-        val actionText = if (operation == ClipboardOperation.COPY) "Скопировано" else "Вырезано"
-        emitMessage("$actionText: ${paths.size}")
+        if (wasSearching) {
+            loadCurrentDirectory()
+        }
+    }
+
+    fun openPasteDestinationDialog() {
+        if (_explorerState.value.clipboard == null) return
+        _explorerState.update { it.copy(showPasteDestinationDialog = true) }
+    }
+
+    fun dismissPasteDestinationDialog() {
+        _explorerState.update { it.copy(showPasteDestinationDialog = false) }
     }
 
     fun clearClipboard() {
-        _explorerState.update { it.copy(clipboard = null) }
+        _explorerState.update { it.copy(clipboard = null, showPasteDestinationDialog = false) }
     }
 
-    fun pasteClipboard() {
-        val clip = _explorerState.value.clipboard ?: return
-        val destDir = File(_explorerState.value.currentDirectory)
+    fun pasteClipboard(targetDirectoryPath: String? = null) {
+        val state = _explorerState.value
+        val clip = state.clipboard ?: return
+        if (state.isPasting) return
+        val rawDest = targetDirectoryPath ?: state.currentDirectory
+        if (rawDest == StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH) {
+            emitMessage("Откройте накопитель или папку для вставки")
+            return
+        }
+        val destDir = File(rawDest)
+        _explorerState.update { it.copy(isPasting = true) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 FileRepository.copyOrMove(
@@ -666,13 +719,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = { count ->
                     _explorerState.update {
                         it.copy(
-                            clipboard = if (clip.operation == ClipboardOperation.MOVE) null else clip
+                            clipboard = null,
+                            showPasteDestinationDialog = false,
+                            isPasting = false,
+                            folderStatsCache = emptyMap()
                         )
                     }
                     loadCurrentDirectory()
-                    emitMessage("Готово (объектов: $count)")
+                    val actionText = if (clip.operation == ClipboardOperation.COPY) "Скопировано" else "Перемещено"
+                    val destName = destDir.name.ifBlank { destDir.absolutePath }
+                    emitMessage("$actionText в «$destName» ($count)")
                 },
-                onFailure = { emitMessage(it.message ?: "Ошибка вставки") }
+                onFailure = { err ->
+                    _explorerState.update { it.copy(isPasting = false) }
+                    emitMessage(err.message ?: "Ошибка вставки")
+                }
             )
         }
     }

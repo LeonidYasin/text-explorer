@@ -12,6 +12,7 @@ enum class SortOption(val label: String) {
 
 enum class FileFilter(val label: String) {
     ALL("Все"),
+    FILES("Только файлы"),
     DIRECTORIES("Папки"),
     TEXT_FILES("Текстовые"),
     HIDDEN_ONLY("Скрытые")

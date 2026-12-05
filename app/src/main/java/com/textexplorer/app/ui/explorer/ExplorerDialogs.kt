@@ -3,11 +3,15 @@ package com.textexplorer.app.ui.explorer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,13 +21,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkRemove
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.OpenInNew
@@ -31,6 +40,8 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -38,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -45,12 +57,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -59,11 +74,19 @@ import androidx.compose.ui.unit.dp
 import com.textexplorer.app.data.files.FileRepository
 import com.textexplorer.app.data.files.StorageHelper
 import com.textexplorer.app.data.model.BookmarkItem
+import com.textexplorer.app.data.model.ClipboardOperation
+import com.textexplorer.app.data.model.FileClipboard
 import com.textexplorer.app.data.model.FileEntry
+import com.textexplorer.app.data.model.FileFilter
 import com.textexplorer.app.data.model.FolderStats
 import com.textexplorer.app.data.model.RecentFileItem
+import com.textexplorer.app.data.model.SortOption
+import com.textexplorer.app.data.model.StorageVolumeInfo
 import com.textexplorer.app.data.model.ThemeMode
 import com.textexplorer.app.ui.PendingOpenConfirm
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.roundToInt
 
 @Composable
@@ -869,6 +892,344 @@ private fun SettingSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PasteDestinationDialog(
+    clipboard: FileClipboard,
+    initialDirectory: String,
+    rootPath: String,
+    showHidden: Boolean,
+    isPasting: Boolean,
+    storageVolumes: List<StorageVolumeInfo>,
+    bookmarks: List<BookmarkItem>,
+    onPasteTo: (String) -> Unit,
+    onCreateFolder: (parentPath: String, name: String, onCreated: (String) -> Unit) -> Unit,
+    onBrowseInExplorer: () -> Unit,
+    onCancelClipboard: () -> Unit
+) {
+    val startDir = remember(initialDirectory, rootPath) {
+        val candidate = File(initialDirectory)
+        if (initialDirectory != StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH && candidate.exists() && candidate.isDirectory) {
+            candidate.absolutePath
+        } else {
+            rootPath
+        }
+    }
+    var pickerDir by remember(clipboard) { mutableStateOf(startDir) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var subdirs by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var isLoadingDirs by remember { mutableStateOf(false) }
+    var showCreateSubfolder by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pickerDir, showHidden, reloadKey) {
+        isLoadingDirs = true
+        subdirs = withContext(Dispatchers.IO) {
+            FileRepository.listDirectory(
+                directory = File(pickerDir),
+                showHidden = showHidden,
+                sortOption = SortOption.NAME_ASC,
+                filter = FileFilter.DIRECTORIES,
+                query = ""
+            ).getOrDefault(emptyList())
+        }
+        isLoadingDirs = false
+    }
+
+    val quickShortcuts = remember(rootPath, storageVolumes, bookmarks) {
+        val seen = linkedSetOf<String>()
+        val items = mutableListOf<Pair<String, String>>()
+        fun addIfDir(label: String, path: String) {
+            val file = File(path)
+            if (file.exists() && file.isDirectory && seen.add(file.absolutePath)) {
+                items += label to file.absolutePath
+            }
+        }
+        storageVolumes.forEach { vol -> addIfDir(vol.title, vol.path) }
+        addIfDir("Память", rootPath)
+        addIfDir("Download", File(rootPath, "Download").absolutePath)
+        addIfDir("Documents", File(rootPath, "Documents").absolutePath)
+        bookmarks.forEach { bm -> addIfDir(bm.name, bm.path) }
+        items
+    }
+
+    val validationError = remember(pickerDir, clipboard) {
+        val destFile = File(pickerDir)
+        if (!destFile.exists() || !destFile.isDirectory) {
+            "Папка недоступна"
+        } else if (!destFile.canWrite()) {
+            "Нет прав на запись в эту папку"
+        } else {
+            val destCanonical = runCatching { destFile.canonicalPath }.getOrDefault(destFile.absolutePath)
+            val selfConflict = clipboard.sourcePaths.any { srcPath ->
+                val srcFile = File(srcPath)
+                if (!srcFile.isDirectory) return@any false
+                val srcCanonical = runCatching { srcFile.canonicalPath }.getOrDefault(srcFile.absolutePath)
+                destCanonical == srcCanonical || destCanonical.startsWith("$srcCanonical${File.separator}")
+            }
+            val moveSameParent = clipboard.operation == ClipboardOperation.MOVE &&
+                clipboard.sourcePaths.all { srcPath ->
+                    val parentCanonical = runCatching { File(srcPath).parentFile?.canonicalPath }.getOrNull()
+                    parentCanonical == destCanonical
+                }
+            when {
+                selfConflict -> "Нельзя вставить папку внутрь самой себя"
+                moveSameParent -> "Файлы уже в этой папке — выберите другую"
+                else -> null
+            }
+        }
+    }
+
+    val itemSummary = remember(clipboard) {
+        val firstName = clipboard.sourcePaths.firstOrNull()?.let { File(it).name } ?: ""
+        if (clipboard.sourcePaths.size == 1) {
+            "«$firstName»"
+        } else {
+            "${clipboard.sourcePaths.size} эл."
+        }
+    }
+
+    val displayPath = remember(pickerDir, rootPath) {
+        if (pickerDir == rootPath) {
+            "Память"
+        } else if (pickerDir.startsWith("$rootPath/")) {
+            "Память/" + pickerDir.removePrefix("$rootPath/")
+        } else {
+            pickerDir
+        }
+    }
+
+    val canGoUp = remember(pickerDir) {
+        File(pickerDir).parentFile?.canRead() == true
+    }
+
+    AlertDialog(
+        onDismissRequest = onBrowseInExplorer,
+        title = {
+            Column {
+                Text(
+                    text = if (clipboard.operation == ClipboardOperation.COPY) {
+                        "Куда скопировать"
+                    } else {
+                        "Куда переместить"
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = itemSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (quickShortcuts.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        quickShortcuts.forEach { (label, targetPath) ->
+                            AssistChip(
+                                onClick = { pickerDir = targetPath },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = if (pickerDir == targetPath) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            File(pickerDir).parentFile?.takeIf { it.canRead() }?.let {
+                                pickerDir = it.absolutePath
+                            }
+                        },
+                        enabled = canGoUp && !isPasting,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Default.ArrowUpward, contentDescription = "Вверх", modifier = Modifier.size(18.dp))
+                    }
+                    Text(
+                        text = displayPath,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { showCreateSubfolder = true },
+                        enabled = File(pickerDir).canWrite() && !isPasting,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Default.CreateNewFolder, contentDescription = "Новая папка", modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                HorizontalDivider()
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 250.dp)
+                ) {
+                    when {
+                        isLoadingDirs -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .align(Alignment.Center)
+                            )
+                        }
+                        subdirs.isEmpty() -> {
+                            Text(
+                                text = "Нет вложенных папок — можно вставить сюда",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(12.dp),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        else -> {
+                            LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                                items(subdirs, key = { it.path }) { folder ->
+                                    val isSourceDir = folder.path in clipboard.sourcePaths
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = !isPasting) {
+                                                pickerDir = folder.path
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 9.dp)
+                                            .alpha(if (isSourceDir) 0.55f else 1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = folder.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (folder.itemCount != null) {
+                                            Text(
+                                                text = "${folder.itemCount}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                softWrap = false
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.Default.ChevronRight,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (validationError != null) {
+                    Text(
+                        text = validationError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TextButton(
+                        onClick = onCancelClipboard,
+                        enabled = !isPasting
+                    ) {
+                        Text("Отмена", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onBrowseInExplorer,
+                        enabled = !isPasting
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("В проводнике", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = { onPasteTo(pickerDir) },
+                        enabled = validationError == null && !isPasting
+                    ) {
+                        if (isPasting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("Вставить сюда", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        },
+        confirmButton = {}
+    )
+
+    if (showCreateSubfolder) {
+        CreateEntryDialog(
+            isFolder = true,
+            onDismiss = { showCreateSubfolder = false },
+            onConfirm = { folderName ->
+                showCreateSubfolder = false
+                onCreateFolder(pickerDir, folderName) { createdPath ->
+                    pickerDir = createdPath
+                    reloadKey++
+                }
+            }
         )
     }
 }

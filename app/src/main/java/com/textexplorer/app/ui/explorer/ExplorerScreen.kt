@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
@@ -39,7 +40,6 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -81,6 +81,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -138,11 +139,15 @@ fun ExplorerScreen(
     onClearSelection: () -> Unit,
     onCreateFile: (String) -> Unit,
     onCreateFolder: (String) -> Unit,
+    onCreateFolderInDirectory: (String, String, (String) -> Unit) -> Unit,
     onRenameEntry: (String, String) -> Unit,
     onDuplicateEntry: (String) -> Unit,
     onDeletePaths: (Collection<String>) -> Unit,
     onCopyToClipboard: (Collection<String>, ClipboardOperation) -> Unit,
     onPasteClipboard: () -> Unit,
+    onPasteToDirectory: (String) -> Unit,
+    onOpenPasteDestination: () -> Unit,
+    onDismissPasteDestination: () -> Unit,
     onClearClipboard: () -> Unit,
     onToggleCurrentBookmark: () -> Unit,
     onRemoveBookmark: (String) -> Unit,
@@ -253,6 +258,7 @@ fun ExplorerScreen(
                         }
                         IconButton(
                             onClick = {
+                                showSearchBar = false
                                 onCopyToClipboard(state.selectedPaths, ClipboardOperation.COPY)
                             },
                             modifier = Modifier.size(40.dp)
@@ -261,11 +267,12 @@ fun ExplorerScreen(
                         }
                         IconButton(
                             onClick = {
+                                showSearchBar = false
                                 onCopyToClipboard(state.selectedPaths, ClipboardOperation.MOVE)
                             },
                             modifier = Modifier.size(40.dp)
                         ) {
-                            Icon(Icons.Default.ContentCut, contentDescription = "Вырезать")
+                            Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = "Переместить")
                         }
                         IconButton(
                             onClick = {
@@ -626,8 +633,11 @@ fun ExplorerScreen(
                 currentDirectory = state.currentDirectory,
                 rootPath = state.rootPath,
                 canNavigateUp = state.canNavigateUp,
+                showSortAction = !state.isStorageRootsView,
+                sortLabel = state.sortOption.label,
                 onNavigateUp = { onNavigateUp() },
                 onSelectDirectory = onOpenDirectory,
+                onOpenSort = { showSortDialog = true },
                 onOpenBookmarks = { showBookmarksSheet = true }
             )
 
@@ -670,13 +680,24 @@ fun ExplorerScreen(
                 }
             }
 
-            if (state.clipboard != null && !state.isStorageRootsView) {
-                ClipboardBanner(
-                    count = state.clipboard.sourcePaths.size,
-                    operation = state.clipboard.operation,
-                    onPaste = onPasteClipboard,
-                    onCancel = onClearClipboard
-                )
+            state.clipboard?.let { clip ->
+                if (!state.isStorageRootsView) {
+                    val destName = remember(state.currentDirectory, state.rootPath) {
+                        if (state.currentDirectory == state.rootPath) {
+                            "Память"
+                        } else {
+                            File(state.currentDirectory).name.ifBlank { state.currentDirectory }
+                        }
+                    }
+                    ClipboardBanner(
+                        clipboard = clip,
+                        destinationLabel = destName,
+                        isPasting = state.isPasting,
+                        onPickDestination = onOpenPasteDestination,
+                        onPaste = onPasteClipboard,
+                        onCancel = onClearClipboard
+                    )
+                }
             }
 
             HorizontalDivider()
@@ -767,8 +788,14 @@ fun ExplorerScreen(
                                     onOpenInTermux = { onOpenInTermux(entry.path) },
                                     onRename = { renameTarget = entry },
                                     onDuplicate = { onDuplicateEntry(entry.path) },
-                                    onCopy = { onCopyToClipboard(listOf(entry.path), ClipboardOperation.COPY) },
-                                    onCut = { onCopyToClipboard(listOf(entry.path), ClipboardOperation.MOVE) },
+                                    onCopy = {
+                                        showSearchBar = false
+                                        onCopyToClipboard(listOf(entry.path), ClipboardOperation.COPY)
+                                    },
+                                    onCut = {
+                                        showSearchBar = false
+                                        onCopyToClipboard(listOf(entry.path), ClipboardOperation.MOVE)
+                                    },
                                     onShare = {
                                         StorageHelper.shareFile(context, File(entry.path))
                                             .onFailure { onShowToast("Не удалось поделиться файлом") }
@@ -950,11 +977,27 @@ fun ExplorerScreen(
         val versionName = remember(context) {
             runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull() ?: "1.5.0"
+            }.getOrNull() ?: "1.6.0"
         }
         AboutDialog(
             versionName = versionName,
             onDismiss = { showAboutDialog = false }
+        )
+    }
+
+    if (state.showPasteDestinationDialog && state.clipboard != null) {
+        PasteDestinationDialog(
+            clipboard = state.clipboard,
+            initialDirectory = state.currentDirectory,
+            rootPath = state.rootPath,
+            showHidden = state.showHidden,
+            isPasting = state.isPasting,
+            storageVolumes = state.storageVolumes,
+            bookmarks = state.bookmarks,
+            onPasteTo = onPasteToDirectory,
+            onCreateFolder = onCreateFolderInDirectory,
+            onBrowseInExplorer = onDismissPasteDestination,
+            onCancelClipboard = onClearClipboard
         )
     }
 }
@@ -1005,8 +1048,11 @@ private fun BreadcrumbBar(
     currentDirectory: String,
     rootPath: String,
     canNavigateUp: Boolean,
+    showSortAction: Boolean,
+    sortLabel: String,
     onNavigateUp: () -> Unit,
     onSelectDirectory: (String) -> Unit,
+    onOpenSort: () -> Unit,
     onOpenBookmarks: () -> Unit
 ) {
     val crumbs = remember(currentDirectory, rootPath) {
@@ -1058,6 +1104,19 @@ private fun BreadcrumbBar(
                         softWrap = false
                     )
                 }
+            }
+        }
+        if (showSortAction) {
+            IconButton(
+                onClick = onOpenSort,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Sort,
+                    contentDescription = "Сортировка ($sortLabel)",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         IconButton(
@@ -1206,41 +1265,100 @@ private fun FilterChipBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ClipboardBanner(
-    count: Int,
-    operation: ClipboardOperation,
+    clipboard: com.textexplorer.app.data.model.FileClipboard,
+    destinationLabel: String,
+    isPasting: Boolean,
+    onPickDestination: () -> Unit,
     onPaste: () -> Unit,
     onCancel: () -> Unit
 ) {
-    val label = if (operation == ClipboardOperation.COPY) "Копировать" else "Переместить"
+    val opLabel = if (clipboard.operation == ClipboardOperation.COPY) "Копировать" else "Переместить"
+    val itemSummary = remember(clipboard.sourcePaths) {
+        val firstName = clipboard.sourcePaths.firstOrNull()?.let { File(it).name }.orEmpty()
+        if (clipboard.sourcePaths.size == 1 && firstName.isNotBlank()) {
+            "«$firstName»"
+        } else {
+            "${clipboard.sourcePaths.size} эл."
+        }
+    }
     Surface(
         color = MaterialTheme.colorScheme.tertiaryContainer,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = "$label ($count)",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onCancel) {
-                    Text("Отмена")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (clipboard.operation == ClipboardOperation.COPY) {
+                        Icons.Default.ContentCopy
+                    } else {
+                        Icons.AutoMirrored.Filled.DriveFileMove
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$opLabel: $itemSummary",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "В папку «$destinationLabel» или выберите другую",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Button(onClick = onPaste) {
-                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TextButton(
+                    onClick = onCancel,
+                    enabled = !isPasting
+                ) {
+                    Text("Отмена", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = onPickDestination,
+                    enabled = !isPasting
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Вставить")
+                    Text("Папка…", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = onPaste,
+                    enabled = !isPasting
+                ) {
+                    if (isPasting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Вставить", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -1589,13 +1707,15 @@ private fun FileEntryRow(
                     )
                     DropdownMenuItem(
                         text = { Text("Копировать") },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
                             onCopy()
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Вырезать") },
+                        text = { Text("Переместить") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
                             onCut()
