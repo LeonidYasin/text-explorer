@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
@@ -137,6 +138,7 @@ import com.textexplorer.app.data.files.StorageHelper
 import com.textexplorer.app.data.files.ThumbnailCache
 import com.textexplorer.app.data.model.BookmarkItem
 import com.textexplorer.app.data.model.ClipboardOperation
+import com.textexplorer.app.data.model.ConflictResolution
 import com.textexplorer.app.data.model.ExplorerViewMode
 import com.textexplorer.app.data.model.FileEntry
 import com.textexplorer.app.data.model.FileFilter
@@ -184,12 +186,16 @@ fun ExplorerScreen(
     onCreateFolderInDirectory: (String, String, (String) -> Unit) -> Unit,
     onRenameEntry: (String, String) -> Unit,
     onDuplicateEntry: (String) -> Unit,
-    onDeletePaths: (Collection<String>) -> Unit,
+    onMoveToTrash: (Collection<String>) -> Unit,
+    onDeletePermanently: (Collection<String>) -> Unit,
+    onOpenTrash: () -> Unit,
     onCopyToClipboard: (Collection<String>, ClipboardOperation, tabId: String) -> Unit,
     onPasteClipboard: () -> Unit,
     onPasteToDirectory: (String) -> Unit,
     onOpenPasteDestination: () -> Unit,
     onDismissPasteDestination: () -> Unit,
+    onResolvePasteConflict: (ConflictResolution, Boolean) -> Unit,
+    onCancelPasteConflict: () -> Unit,
     onClearClipboard: () -> Unit,
     onToggleCurrentBookmark: (tabId: String) -> Unit,
     onToggleBookmark: (path: String, isDirectory: Boolean) -> Unit,
@@ -492,6 +498,21 @@ fun ExplorerScreen(
                                         onClick = {
                                             showOverflowMenu = false
                                             showBookmarksSheet = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            val label = if (state.trashCount > 0) {
+                                                "Корзина (${state.trashCount})"
+                                            } else {
+                                                "Корзина"
+                                            }
+                                            Text(label)
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onOpenTrash()
                                         }
                                     )
                                     if (!activeTab.isStorageRootsView) {
@@ -836,6 +857,7 @@ fun ExplorerScreen(
                             onFocusPaneTab(tab.id)
                             showBookmarksSheet = true
                         },
+                        onOpenTrash = onOpenTrash,
                         onToggleShowHidden = onToggleShowHidden,
                         onEntryClick = { entry -> onEntryClick(entry, tab.id) },
                         onLongClick = { entry ->
@@ -947,10 +969,15 @@ fun ExplorerScreen(
         DeleteConfirmDialog(
             entries = list,
             onDismiss = { deleteTargets = null },
-            onConfirm = {
+            onMoveToTrash = {
                 val paths = list.map { it.path }
                 deleteTargets = null
-                onDeletePaths(paths)
+                onMoveToTrash(paths)
+            },
+            onDeletePermanently = {
+                val paths = list.map { it.path }
+                deleteTargets = null
+                onDeletePermanently(paths)
             }
         )
     }
@@ -1121,6 +1148,14 @@ fun ExplorerScreen(
             onDismiss = onDismissIncomingShare
         )
     }
+
+    state.pasteConflict?.let { conflict ->
+        PasteConflictDialog(
+            conflict = conflict,
+            onResolve = onResolvePasteConflict,
+            onCancel = onCancelPasteConflict
+        )
+    }
 }
 
 @Composable
@@ -1257,6 +1292,7 @@ private fun ExplorerPaneContent(
     onToggleViewMode: () -> Unit,
     onToggleCurrentBookmark: () -> Unit,
     onOpenBookmarks: () -> Unit,
+    onOpenTrash: () -> Unit,
     onToggleShowHidden: () -> Unit,
     onEntryClick: (FileEntry) -> Unit,
     onLongClick: (FileEntry) -> Unit,
@@ -1389,7 +1425,10 @@ private fun ExplorerPaneContent(
                 tab.isStorageRootsView -> {
                     StorageVolumesList(
                         volumes = state.storageVolumes,
-                        onSelectVolume = { vol -> onOpenDirectory(vol.path) }
+                        trashCount = state.trashCount,
+                        trashSizeBytes = state.trashSizeBytes,
+                        onSelectVolume = { vol -> onOpenDirectory(vol.path) },
+                        onOpenTrash = onOpenTrash
                     )
                 }
                 tab.errorMessage != null -> {
@@ -1703,7 +1742,10 @@ private fun BreadcrumbBar(
 @Composable
 private fun StorageVolumesList(
     volumes: List<StorageVolumeInfo>,
-    onSelectVolume: (StorageVolumeInfo) -> Unit
+    trashCount: Int,
+    trashSizeBytes: Long,
+    onSelectVolume: (StorageVolumeInfo) -> Unit,
+    onOpenTrash: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1802,6 +1844,53 @@ private fun StorageVolumesList(
                                 softWrap = false
                             )
                         }
+                    }
+                }
+            }
+        }
+        item(key = "trash_bin") {
+            ElevatedCard(
+                onClick = onOpenTrash,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Корзина",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (trashCount > 0) {
+                                "$trashCount эл. • ${StorageHelper.formatSize(trashSizeBytes)}"
+                            } else {
+                                "Пуста • удалённые файлы можно восстановить"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

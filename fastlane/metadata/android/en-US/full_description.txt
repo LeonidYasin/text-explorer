@@ -1,0 +1,12 @@
+TextExplorer is a lightweight, offline-first native Android file manager, text/code editor, archive manager, and shell terminal built with Kotlin and Jetpack Compose (Material 3).
+
+Key features:
+• Full hidden files & dotfiles support (.env, .gitignore, .config, .nomedia)
+• Browser-style tabs & adaptive Split-View (2 panes side-by-side or stacked)
+• Android Storage Access Framework (DocumentsProvider) & GET_CONTENT / SEND integration
+• Paste conflict resolution (Replace, Skip, Rename, Apply to all) and reversible Recycle Bin (.Trash)
+• Photo/video/APK thumbnails, Grid/List views, built-in pinch-to-zoom Image Viewer
+• Text editor with UTF-8/BOM/Windows-1251/UTF-16, LF/CRLF, undo/redo, find/replace, symbol bar
+• ZIP / TAR / TAR.GZ / TGZ / GZ / APK archive browser & selective extractor
+• Built-in /system/bin/sh terminal, script runner, and Termux integration
+• No internet permission — 100% local privacy.

@@ -23,6 +23,22 @@ enum class ClipboardOperation {
     MOVE
 }
 
+enum class ConflictResolution {
+    REPLACE,
+    SKIP,
+    KEEP_BOTH
+}
+
+data class TrashItem(
+    val id: String,
+    val name: String,
+    val originalPath: String,
+    val trashPath: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val deletedAtMs: Long
+)
+
 data class FileEntry(
     val path: String,
     val name: String,

@@ -2,6 +2,7 @@ package com.textexplorer.app.data.files
 
 import com.textexplorer.app.data.archive.ArchiveManager
 import com.textexplorer.app.data.model.ClipboardOperation
+import com.textexplorer.app.data.model.ConflictResolution
 import com.textexplorer.app.data.model.FileEntry
 import com.textexplorer.app.data.model.FileFilter
 import com.textexplorer.app.data.model.FolderStats
@@ -229,10 +230,17 @@ object FileRepository {
         target
     }
 
+    enum class CopyMoveOutcome {
+        COPIED,
+        MOVED,
+        SKIPPED
+    }
+
     fun copyOrMove(
         sources: List<File>,
         destinationDir: File,
-        operation: ClipboardOperation
+        operation: ClipboardOperation,
+        conflictResolution: ConflictResolution = ConflictResolution.KEEP_BOTH
     ): Result<Int> = runCatching {
         if (!destinationDir.exists() || !destinationDir.isDirectory) {
             throw IOException("Целевая папка не найдена")
@@ -241,61 +249,100 @@ object FileRepository {
             throw IOException("Нет прав на запись в целевую папку")
         }
 
-        val destCanonical = destinationDir.canonicalPath
         var processed = 0
-
         for (source in sources) {
-            if (!source.exists()) {
-                throw IOException("Источник не найден: ${source.name}")
+            val outcome = copyOrMoveSingle(
+                source = source,
+                destinationDir = destinationDir,
+                operation = operation,
+                conflictResolution = conflictResolution
+            ).getOrThrow()
+            if (outcome != CopyMoveOutcome.SKIPPED) {
+                processed++
             }
-            val srcCanonical = source.canonicalPath
-            if (source.isDirectory &&
-                (destCanonical == srcCanonical || destCanonical.startsWith("$srcCanonical${File.separator}"))
-            ) {
-                throw IOException("Нельзя ${if (operation == ClipboardOperation.COPY) "копировать" else "переместить"} папку «${source.name}» внутрь самой себя")
-            }
-
-            if (operation == ClipboardOperation.MOVE && source.parentFile?.canonicalPath == destCanonical) {
-                continue
-            }
-
-            val rawTarget = File(destinationDir, source.name)
-            val target = if (rawTarget.exists()) {
-                generateUniqueTarget(destinationDir, source.name)
-            } else {
-                rawTarget
-            }
-
-            when (operation) {
-                ClipboardOperation.COPY -> {
-                    if (source.isDirectory) {
-                        copyDirectoryRecursively(source, target)
-                    } else {
-                        copySingleFile(source, target)
-                    }
-                }
-                ClipboardOperation.MOVE -> {
-                    if (!source.renameTo(target)) {
-                        if (source.isDirectory) {
-                            copyDirectoryRecursively(source, target)
-                            if (!source.deleteRecursively()) {
-                                throw IOException("Скопировано, но не удалось удалить исходную папку «${source.name}»")
-                            }
-                        } else {
-                            copySingleFile(source, target)
-                            if (!source.delete()) {
-                                throw IOException("Скопировано, но не удалось удалить исходный файл «${source.name}»")
-                            }
-                        }
-                    }
-                }
-            }
-            processed++
         }
-        if (processed == 0 && operation == ClipboardOperation.MOVE && sources.isNotEmpty()) {
+        if (processed == 0 && operation == ClipboardOperation.MOVE && sources.isNotEmpty() && conflictResolution != ConflictResolution.SKIP) {
             throw IOException("Объекты уже находятся в этой папке — выберите другую")
         }
         processed
+    }
+
+    fun copyOrMoveSingle(
+        source: File,
+        destinationDir: File,
+        operation: ClipboardOperation,
+        conflictResolution: ConflictResolution = ConflictResolution.KEEP_BOTH
+    ): Result<CopyMoveOutcome> = runCatching {
+        if (!destinationDir.exists() || !destinationDir.isDirectory) {
+            throw IOException("Целевая папка не найдена")
+        }
+        if (!destinationDir.canWrite()) {
+            throw IOException("Нет прав на запись в целевую папку")
+        }
+        if (!source.exists()) {
+            throw IOException("Источник не найден: ${source.name}")
+        }
+
+        val destCanonical = destinationDir.canonicalPath
+        val srcCanonical = source.canonicalPath
+        if (source.isDirectory &&
+            (destCanonical == srcCanonical || destCanonical.startsWith("$srcCanonical${File.separator}"))
+        ) {
+            throw IOException("Нельзя ${if (operation == ClipboardOperation.COPY) "копировать" else "переместить"} папку «${source.name}» внутрь самой себя")
+        }
+
+        val rawTarget = File(destinationDir, source.name)
+        val sameLocation = source.parentFile?.canonicalPath == destCanonical
+        if (operation == ClipboardOperation.MOVE && sameLocation) {
+            return@runCatching CopyMoveOutcome.SKIPPED
+        }
+
+        val target = if (rawTarget.exists()) {
+            when (conflictResolution) {
+                ConflictResolution.SKIP -> return@runCatching CopyMoveOutcome.SKIPPED
+                ConflictResolution.KEEP_BOTH -> generateUniqueTarget(destinationDir, source.name)
+                ConflictResolution.REPLACE -> rawTarget
+            }
+        } else {
+            rawTarget
+        }
+
+        val replaceExisting = target.exists() && conflictResolution == ConflictResolution.REPLACE
+        when (operation) {
+            ClipboardOperation.COPY -> {
+                copyFileOrDirectory(source, target, overwriteExisting = replaceExisting)
+                CopyMoveOutcome.COPIED
+            }
+            ClipboardOperation.MOVE -> {
+                if (replaceExisting) {
+                    if (source.isDirectory && target.isDirectory) {
+                        copyDirectoryRecursively(source, target, overwriteExisting = true)
+                        if (!source.deleteRecursively()) {
+                            throw IOException("Скопировано, но не удалось удалить исходную папку «${source.name}»")
+                        }
+                    } else {
+                        val cleared = if (target.isDirectory) target.deleteRecursively() else target.delete()
+                        if (!cleared) {
+                            throw IOException("Не удалось заменить «${target.name}»")
+                        }
+                        if (!source.renameTo(target)) {
+                            copyFileOrDirectory(source, target, overwriteExisting = true)
+                            val deleted = if (source.isDirectory) source.deleteRecursively() else source.delete()
+                            if (!deleted) {
+                                throw IOException("Скопировано, но не удалось удалить «${source.name}»")
+                            }
+                        }
+                    }
+                } else if (!source.renameTo(target)) {
+                    copyFileOrDirectory(source, target, overwriteExisting = false)
+                    val deleted = if (source.isDirectory) source.deleteRecursively() else source.delete()
+                    if (!deleted) {
+                        throw IOException("Скопировано, но не удалось удалить «${source.name}»")
+                    }
+                }
+                CopyMoveOutcome.MOVED
+            }
+        }
     }
 
     fun readTextFile(
@@ -341,7 +388,7 @@ object FileRepository {
         }
     }
 
-    private fun generateUniqueTarget(parent: File, originalName: String): File {
+    fun generateUniqueTarget(parent: File, originalName: String): File {
         val isDotOnly = originalName.startsWith(".") && originalName.indexOf('.', 1) == -1
         val dotIndex = if (isDotOnly) -1 else originalName.lastIndexOf('.')
         val base = if (dotIndex > 0) originalName.substring(0, dotIndex) else originalName
@@ -356,9 +403,27 @@ object FileRepository {
         }
     }
 
+    internal fun copyFileOrDirectory(
+        source: File,
+        target: File,
+        overwriteExisting: Boolean = false
+    ) {
+        if (source.isDirectory) {
+            if (overwriteExisting && target.exists() && target.isFile && !target.delete()) {
+                throw IOException("Не удалось заменить файл «${target.name}»")
+            }
+            copyDirectoryRecursively(source, target, overwriteExisting)
+        } else {
+            if (overwriteExisting && target.exists() && target.isDirectory && !target.deleteRecursively()) {
+                throw IOException("Не удалось заменить папку «${target.name}»")
+            }
+            copySingleFile(source, target)
+        }
+    }
+
     private fun copySingleFile(source: File, target: File) {
         FileInputStream(source).use { input ->
-            FileOutputStream(target).use { output ->
+            FileOutputStream(target, false).use { output ->
                 input.copyTo(output)
                 output.flush()
             }
@@ -366,7 +431,11 @@ object FileRepository {
         runCatching { target.setLastModified(source.lastModified()) }
     }
 
-    private fun copyDirectoryRecursively(sourceDir: File, targetDir: File) {
+    private fun copyDirectoryRecursively(
+        sourceDir: File,
+        targetDir: File,
+        overwriteExisting: Boolean = false
+    ) {
         if (!targetDir.exists() && !targetDir.mkdirs()) {
             throw IOException("Не удалось создать папку ${targetDir.name}")
         }
@@ -374,8 +443,11 @@ object FileRepository {
         for (child in children) {
             val childTarget = File(targetDir, child.name)
             if (child.isDirectory) {
-                copyDirectoryRecursively(child, childTarget)
+                copyDirectoryRecursively(child, childTarget, overwriteExisting)
             } else {
+                if (overwriteExisting && childTarget.exists() && childTarget.isDirectory) {
+                    childTarget.deleteRecursively()
+                }
                 copySingleFile(child, childTarget)
             }
         }

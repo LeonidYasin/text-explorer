@@ -28,6 +28,7 @@ import com.textexplorer.app.ui.editor.EditorScreen
 import com.textexplorer.app.ui.explorer.ExplorerScreen
 import com.textexplorer.app.ui.terminal.TerminalScreen
 import com.textexplorer.app.ui.theme.TextExplorerTheme
+import com.textexplorer.app.ui.trash.TrashScreen
 import com.textexplorer.app.ui.viewer.ImageViewerScreen
 import kotlinx.coroutines.launch
 import java.io.File
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
             val terminalState by viewModel.terminalState.collectAsStateWithLifecycle()
             val archiveState by viewModel.archiveState.collectAsStateWithLifecycle()
             val imageViewerState by viewModel.imageViewerState.collectAsStateWithLifecycle()
+            val trashState by viewModel.trashState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
             val context = LocalContext.current
@@ -103,6 +105,7 @@ class MainActivity : ComponentActivity() {
                 val activeEditor = editorState
                 val activeArchive = archiveState
                 val activeImage = imageViewerState
+                val activeTrash = trashState
                 when {
                     activeTerminal != null -> {
                         TerminalScreen(
@@ -199,6 +202,16 @@ class MainActivity : ComponentActivity() {
                             onDelete = viewModel::deleteImageInViewer
                         )
                     }
+                    activeTrash != null -> {
+                        TrashScreen(
+                            items = activeTrash,
+                            snackbarHostState = snackbarHostState,
+                            onClose = viewModel::closeTrash,
+                            onRestoreItems = viewModel::restoreTrashItems,
+                            onDeletePermanently = viewModel::deleteTrashPermanently,
+                            onEmptyTrash = viewModel::emptyTrash
+                        )
+                    }
                     else -> {
                         ExplorerScreen(
                             state = explorerState,
@@ -248,12 +261,16 @@ class MainActivity : ComponentActivity() {
                             onCreateFolderInDirectory = viewModel::createFolderInDirectory,
                             onRenameEntry = viewModel::renameEntry,
                             onDuplicateEntry = viewModel::duplicateEntry,
-                            onDeletePaths = viewModel::deletePaths,
+                            onMoveToTrash = viewModel::movePathsToTrash,
+                            onDeletePermanently = viewModel::deletePaths,
+                            onOpenTrash = viewModel::openTrash,
                             onCopyToClipboard = viewModel::copyToClipboard,
                             onPasteClipboard = { viewModel.pasteClipboard(null) },
                             onPasteToDirectory = { destPath -> viewModel.pasteClipboard(destPath) },
                             onOpenPasteDestination = viewModel::openPasteDestinationDialog,
                             onDismissPasteDestination = viewModel::dismissPasteDestinationDialog,
+                            onResolvePasteConflict = viewModel::resolvePasteConflict,
+                            onCancelPasteConflict = viewModel::cancelPasteConflict,
                             onClearClipboard = viewModel::clearClipboard,
                             onToggleCurrentBookmark = viewModel::toggleCurrentDirectoryBookmark,
                             onToggleBookmark = { path, isDir ->

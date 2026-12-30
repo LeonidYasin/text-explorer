@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +79,7 @@ import com.textexplorer.app.data.files.FileRepository
 import com.textexplorer.app.data.files.StorageHelper
 import com.textexplorer.app.data.model.BookmarkItem
 import com.textexplorer.app.data.model.ClipboardOperation
+import com.textexplorer.app.data.model.ConflictResolution
 import com.textexplorer.app.data.model.FileClipboard
 import com.textexplorer.app.data.model.FileEntry
 import com.textexplorer.app.data.model.FileFilter
@@ -86,6 +88,7 @@ import com.textexplorer.app.data.model.RecentFileItem
 import com.textexplorer.app.data.model.SortOption
 import com.textexplorer.app.data.model.StorageVolumeInfo
 import com.textexplorer.app.data.model.ThemeMode
+import com.textexplorer.app.ui.PasteConflictPrompt
 import com.textexplorer.app.ui.PendingOpenConfirm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -195,11 +198,13 @@ fun RenameEntryDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DeleteConfirmDialog(
     entries: List<FileEntry>,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onMoveToTrash: () -> Unit,
+    onDeletePermanently: () -> Unit
 ) {
     val previewNames = entries.take(5).joinToString("\n") { "• ${it.name}" }
     val extra = if (entries.size > 5) "\n…и ещё ${entries.size - 5}" else ""
@@ -208,19 +213,146 @@ fun DeleteConfirmDialog(
         onDismissRequest = onDismiss,
         title = { Text("Удалить (${entries.size})?") },
         text = {
-            Text(
-                text = "Удаление необратимо. Будут удалены:\n\n$previewNames$extra",
-                style = MaterialTheme.typography.bodyMedium
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("Удалить", color = MaterialTheme.colorScheme.error)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Переместить в корзину (можно восстановить) или удалить навсегда?\n\n$previewNames$extra",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Отмена", maxLines = 1, softWrap = false)
+                    }
+                    TextButton(onClick = onDeletePermanently) {
+                        Text(
+                            "Навсегда",
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Button(onClick = onMoveToTrash) {
+                        Text("В корзину", maxLines = 1, softWrap = false)
+                    }
+                }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
-        }
+        confirmButton = {}
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PasteConflictDialog(
+    conflict: PasteConflictPrompt,
+    onResolve: (resolution: ConflictResolution, applyToAll: Boolean) -> Unit,
+    onCancel: () -> Unit
+) {
+    var applyToAll by remember(conflict.source.path) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = {
+            Text(
+                text = if (conflict.source.isDirectory || conflict.existingTarget.isDirectory) {
+                    "Папка уже существует"
+                } else {
+                    "Файл уже существует"
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "В папке назначения уже есть «${conflict.existingTarget.name}».",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (conflict.operation == ClipboardOperation.COPY) "Копируемый объект:" else "Перемещаемый объект:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = buildString {
+                            if (!conflict.source.isDirectory) {
+                                append(StorageHelper.formatSize(conflict.source.sizeBytes))
+                                append(" • ")
+                            } else {
+                                append("Папка • ")
+                            }
+                            append(StorageHelper.formatDateTime(conflict.source.lastModifiedMs))
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Существующий объект:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = buildString {
+                            if (!conflict.existingTarget.isDirectory) {
+                                append(StorageHelper.formatSize(conflict.existingTarget.sizeBytes))
+                                append(" • ")
+                            } else {
+                                append("Папка • ")
+                            }
+                            append(StorageHelper.formatDateTime(conflict.existingTarget.lastModifiedMs))
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                if (conflict.remainingCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { applyToAll = !applyToAll },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = applyToAll,
+                            onCheckedChange = { applyToAll = it }
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Применить ко всем оставшимся (${conflict.remainingCount})",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TextButton(onClick = onCancel) {
+                        Text("Отмена", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { onResolve(ConflictResolution.SKIP, applyToAll) }) {
+                        Text("Пропустить", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { onResolve(ConflictResolution.KEEP_BOTH, applyToAll) }) {
+                        Text("Переименовать", maxLines = 1, softWrap = false)
+                    }
+                    Button(onClick = { onResolve(ConflictResolution.REPLACE, applyToAll) }) {
+                        Text("Заменить", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        },
+        confirmButton = {}
     )
 }
 

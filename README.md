@@ -1,69 +1,91 @@
-# TextExplorer (Native Android)
+<div align="center">
 
-Простой, быстрый и удобный нативный Android-проводник, текстовый редактор и терминал на **Kotlin** и **Jetpack Compose (Material 3)** с полноценной поддержкой **скрытых файлов и папок** (`.env`, `.gitignore`, `.config`, `.nomedia` и любых других dotfiles).
+# TextExplorer for Android
 
-## Возможности
+**Native Android file manager, text/code editor, archive extractor, SAF provider, and built-in terminal with first-class hidden files (`.dotfiles`) support.**
 
-### Проводник файлов
-- **Полный доступ к файлам (включая скрытые):** режим показа скрытых файлов включён по умолчанию и переключается в одно касание в верхней панели; скрытые файлы и папки помечаются бейджем `скрытый`.
-- **Системная интеграция Android:** встроенный `DocumentsProvider` (`TextExplorer • Память` и `TextExplorer • Закладки` доступны прямо в системном диалоге выбора файлов во всех приложениях, включая скрытые файлы и поиск), обработка `GET_CONTENT` / `OPEN_DOCUMENT` / `PICK`, открытие папок (`resource/folder`) и приём файлов через меню «Поделиться» (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`).
-- **Вкладки как в браузере и режим 2 окон (Split-View):** горизонтальная панель вкладок сверху («+», «×», «Открыть в новой вкладке» в меню папки), кнопка переключения в 2 окна (рядом на широком/альбомном экране или сверху/снизу в портрете) с общим буфером обмена между вкладками.
-- **Понятные закладки и быстрый доступ:** кнопка звёздочки ★/☆ в строке пути для текущей папки, пункт «В закладки / Убрать из закладок» в меню `⋮` любой папки и файла, переименование закладок и список недавних файлов.
-- **Миниатюры, режим «Сетка / Список» и встроенный просмотр фото:** превью изображений, видео и иконок APK (учитывая EXIF-поворот), переключение «Список / Сетка», встроенный `ImageViewerScreen` с масштабированием жестами (pinch-to-zoom), двойным тапом, поворотом на 90° и перелистыванием по папке.
-- **Удобная навигация и диски:** интерактивная строка пути (breadcrumbs) с верхним уровнем **«Диски»** (отображение общего, занятого и свободного места на каждом накопителе), кнопка перехода вверх, системный `Back` для возврата по папкам.
-- **Сортировка папок по размеру содержимого:** при выборе сортировки по размеру (`Размер (убыв./возр.)`) или команды «Подсчитать размеры папок» выполняется фоновый подсчёт содержимого и автоматическая пересортировка папок.
-- **Открытие любых файлов и установка APK:** при нажатии на не-текстовый файл или `.apk` открывается диалог выбора: «Установить APK» (с проверкой `REQUEST_INSTALL_PACKAGES` и переходом в настройки при необходимости), «Открыть в приложении», «Открыть с помощью…» или «Открыть как текст».
-- **Работа с архивами (`.zip`, `.tar`, `.tar.gz`, `.tgz`, `.gz`, просмотр `.apk`/`.jar`):** просмотр дерева папок внутри архива, чтение текстовых файлов без распаковки, распаковка архива целиком или выборочное извлечение отдельных файлов и папок, а также создание `.zip`-архивов из выделенных файлов и папок.
-- **Отображение размера содержимого, Настройки, Help и О программе:** в контекстном меню (`⋮`) и окне «Свойства» отображается размер файла или рекурсивный размер всего содержимого папки; в главном меню доступны **«Настройки»** (масштаб шрифта интерфейса `75%–135%`, шрифт и опции редактора, тема), **«Справка (Help)»** и **«О программе»**.
-- **Поиск и фильтрация:** поиск по текущей папке или рекурсивно в подпапках, фильтры (`Все`, `Только файлы`, `Папки`, `Текстовые`, `Скрытые`), 7 режимов сортировки с естественным порядком чисел (в том числе при рекурсивном поиске).
-- **Файловые операции и отправка:** создание файлов (с быстрыми шаблонами вроде `.env`, `.gitignore`, `.nomedia`, `README.md`, `script.sh`) и папок, переименование, дублирование, мультивыделение долгим нажатием, копирование и перемещение (в меню «Копировать» и «Переместить» с автоочисткой поиска и удобным диалогом выбора папки назначения или вставкой через баннер, который автоматически скрывается после завершения), удаление, просмотр свойств, копирование пути, отправка одного или нескольких файлов в мессенджеры/почту через `FileProvider` (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`).
-- **Поддержка системных намерений:** открытие текстовых файлов через системный проводник (`OpenDocument`) и по `ACTION_VIEW` / `ACTION_EDIT` из других приложений.
+[English](README.md) | [Русский](README.ru.md)
 
-### Текстовый редактор
-- **Умное определение текста и кодировок:** распознаёт текстовые файлы по имени/расширению и содержимому, предупреждает перед открытием бинарных или крупных (>2 МБ) файлов, поддерживает `UTF-8`, `UTF-8 BOM`, `Windows-1251`, `ISO-8859-1`, `UTF-16 LE/BE` и выбор перевода строки (`LF` / `CRLF`).
-- **Запуск скриптов без автозапуска по тапу:** скрипты (`.sh`, `.py`, `.js`, файлы с `#!`) по обычному нажатию безопасно открываются в редакторе, где в шапке доступна кнопка `▶` (запуск во встроенном терминале или в Termux с автосохранением изменений), а также ручной запуск из меню `⋮` в проводнике.
-- **Комфортное редактирование на телефоне:**
-  - Нумерация строк с точным выравниванием даже при переносе длинных строк.
-  - Настройка размера шрифта (`11–24 sp`), моноширинный/обычный шрифт, переключение переноса строк и номеров строк.
-  - Панель быстрых символов над клавиатурой (`Tab`, `{`, `}`, `(`, `)`, `[`, `]`, `=`, `"`, `'`, `/`, `\`, `.` и др.).
-  - Поиск и замена (учёт регистра, переход по совпадениям, заменить одно/все).
-  - Отмена и повтор действий (`Undo` / `Redo`), переход к строке по номеру, статус-бар с позицией курсора и статистикой.
-  - «Сохранить как…» и защита от случайного выхода без сохранения.
+[![Release](https://img.shields.io/github/v/release/LeonidYasin/text-explorer?style=flat-square&logo=github)](https://github.com/LeonidYasin/text-explorer/releases/latest)
+[![Android CI](https://img.shields.io/github/actions/workflow/status/LeonidYasin/text-explorer/android-ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/LeonidYasin/text-explorer/actions/workflows/android-ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/LeonidYasin/text-explorer/releases/latest)
+[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose%20M3-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](app/build.gradle.kts)
+[![Downloads](https://img.shields.io/github/downloads/LeonidYasin/text-explorer/total?style=flat-square)](https://github.com/LeonidYasin/text-explorer/releases)
 
-### Встроенный терминал и Termux
-- **Открытие терминала в любой папке:** кнопка терминала в верхней панели проводника, в меню любой папки и в меню редактора («Терминал в папке файла»).
-- **Интерактивный вывод и управление:** потоковый `stdout`/`stderr`, цветовая подсветка, ввод `stdin` для работающих процессов, кнопка остановки (`Stop`), история команд (`↑`/`↓`), быстрые чипы команд (`ls -la`, `pwd`, `id`, `df -h`, `find`, `ps`, `env`), сохранение сессии (`cd`, `pwd`, `export`, `unset`, `clear`), копирование вывода и сохранение лога в файл.
-- **Интеграция с Termux:** если установлен `com.termux`, доступны «Открыть папку в Termux» и «Выполнить в Termux» (через `com.termux.RUN_COMMAND` с фоллбеком через буфер обмена и запуск приложения).
+[Download Latest APK](https://github.com/LeonidYasin/text-explorer/releases/latest) • [Report Issue](https://github.com/LeonidYasin/text-explorer/issues) • [Russian Docs](README.ru.md)
 
-## Структура проекта
+</div>
 
-- `app/src/main/java/com/textexplorer/app/data/model/FileModels.kt` — модели файлов, сортировки, фильтров, закладок и буфера обмена.
-- `app/src/main/java/com/textexplorer/app/data/files/FileTypeDetector.kt` — определение текстовых/скрытых файлов, APK, скриптов (`#!`), кодировок и окончаний строк.
-- `app/src/main/java/com/textexplorer/app/data/files/FileRepository.kt` — операции с файловой системой.
-- `app/src/main/java/com/textexplorer/app/data/files/StorageHelper.kt` — `MANAGE_EXTERNAL_STORAGE`, `REQUEST_INSTALL_PACKAGES`, системное открытие файлов, `FileProvider`, `content://` URI и импорт входящих файлов.
-- `app/src/main/java/com/textexplorer/app/data/files/ThumbnailCache.kt` — асинхронный `LruCache`-кэш миниатюр фото (с EXIF), видео и иконок APK.
-- `app/src/main/java/com/textexplorer/app/data/provider/TextExplorerDocumentsProvider.kt` — системный SAF `DocumentsProvider` (включая скрытые файлы, закладки и поиск).
-- `app/src/main/java/com/textexplorer/app/ui/viewer/ImageViewerScreen.kt` — встроенный просмотрщик изображений с зумом и поворотом.
-- `app/src/main/java/com/textexplorer/app/data/shell/ShellRunner.kt` — движок встроенного shell-терминала и запуска скриптов.
-- `app/src/main/java/com/textexplorer/app/data/shell/TermuxHelper.kt` — интеграция с Termux (`RUN_COMMAND` и фоллбек).
-- `app/src/main/java/com/textexplorer/app/data/prefs/AppPreferences.kt` — сохранение настроек, закладок и недавних файлов.
-- `app/src/main/java/com/textexplorer/app/ui/editor/TextEditorEngine.kt` — стек `Undo/Redo`, поиск/замена, расчёт строки/столбца и метрик.
-- `app/src/main/java/com/textexplorer/app/ui/MainViewModel.kt` — состояние проводника, редактора и терминала.
-- `app/src/main/java/com/textexplorer/app/ui/explorer/` — UI проводника и диалогов.
-- `app/src/main/java/com/textexplorer/app/ui/editor/` — UI текстового редактора.
-- `app/src/main/java/com/textexplorer/app/ui/terminal/TerminalScreen.kt` — UI встроенного терминала.
-- `app/src/test/java/com/textexplorer/app/` — модульные тесты.
+---
 
-## Сборка и тестирование
+## Why TextExplorer?
 
-Требования: **JDK 17**, **Android SDK (API 35)**, **Gradle 8.9** (AGP 8.7.3).
+TextExplorer combines a fast Material 3 file manager, developer-friendly text editor, archive viewer, and Android shell terminal in one zero-ads, **no-`INTERNET`-permission** native APK:
+
+- **Hidden Files & Dotfiles First:** `.env`, `.gitignore`, `.config`, `.nomedia` and nested hidden folders are visible by default, badged clearly, and editable everywhere (explorer, archives, search, SAF picker).
+- **Zero Network Access (`INTERNET` permission not requested):** 100% offline local operation — your files never leave your device unless you explicitly share them.
+
+## Key Features
+
+### File Explorer & Multi-Window Navigation
+- **Browser-Style Tabs & Dual-Pane Split View:** Open multiple tabs (`+`, `×`, *"Open in new tab"*), toggle **2-pane Split-View** (side-by-side in landscape, stacked in portrait), and copy/move effortlessly across tabs or panes.
+- **System-Wide Android Integration (`DocumentsProvider` + Picker + Share Target):**
+  - Registers **`TextExplorer • Память`** and **`TextExplorer • Закладки`** directly inside Android's system file picker (Chrome, Telegram, Gmail, etc.) with search and thumbnail support.
+  - Handles `GET_CONTENT`, `OPEN_DOCUMENT`, `PICK` (single & multi-select), folder viewing (`resource/folder`), and saving shared files/text (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`).
+- **Smart Paste Conflict Dialog & Recycle Bin (`.Trash`):**
+  - Prompts **Replace / Skip / Rename** (with *"Apply to all remaining"*) whenever destination files already exist.
+  - Move files/folders to a reversible **Trash Bin** (`.TextExplorerTrash` with `.nomedia` protection and metadata index) to restore to original locations or delete permanently.
+- **Storage Disks & Folder Content Sizes:** Top-level **Disks** view showing total, used, and free space (`StatFs`), background recursive folder size calculation, and sorting folders by actual content size.
+- **Filters, Natural Sorting & Recursive Search:** Filters (`All`, `Files only`, `Folders`, `Text files`, `Hidden`), 7 sort modes with natural number ordering, and recursive subfolder search.
+- **Thumbnails, Grid Mode & Built-in Image Viewer:** Async `LruCache` thumbnails for photos (EXIF-aware), videos, and APK icons; List/Grid toggle; pinch-to-zoom Image Viewer with `90°` rotation and folder swiping.
+- **Clear Bookmarks:** One-tap `★` star toggle in the breadcrumb bar, `"Bookmark"` in every file/folder context menu, bookmark renaming, and recent files history.
+
+### Text & Code Editor
+- **Encoding & Line Ending Control:** `UTF-8`, `UTF-8 BOM`, `Windows-1251`, `ISO-8859-1`, `UTF-16 LE/BE`, and `LF` / `CRLF` preservation/conversion.
+- **Mobile Developer Ergonomics:** Line numbers aligned with wrapped lines, Undo/Redo stack, case-sensitive Find & Replace, Go-to-Line, quick symbol bar (`{}`, `[]`, `()`, `=`, `/`, `Tab`, etc.), and UI + editor font scaling (`75%–135%`).
+- **Safe Script Handling:** Scripts (`.sh`, `.py`, `#!`) open safely in the editor first (no accidental tap execution) with an explicit `▶` run button.
+
+### Archives, APKs & Terminal
+- **Native Archive Manager:** Browse folder trees inside `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.gz`, `.apk`, `.jar`; preview text entries without extracting; extract full archives or selected items; compress selections to `.zip`.
+- **APK Installer & System Sharing:** Install APKs (`REQUEST_INSTALL_PACKAGES`) and share single or multiple files (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) via `FileProvider`.
+- **Built-in Shell & Termux:** Built-in `/system/bin/sh` + `toybox` terminal in any folder with `stdin`, command history, session state (`cd`, `export`), and `com.termux.RUN_COMMAND` integration.
+
+## Screenshots
+
+<p align="center">
+  <img src="screenshots/01_explorer_main.jpg" width="280" alt="TextExplorer File List" />
+</p>
+
+## Installation
+
+1. Download the latest APK from **[GitHub Releases](https://github.com/LeonidYasin/text-explorer/releases/latest)**.
+2. Install on Android 8.0+ (grant *"All files access"* when prompted to manage shared storage and hidden dotfiles).
+
+## Build from Source
+
+Requires **JDK 17**, **Android SDK (API 35)**, and **Gradle 8.9** (AGP 8.7.3).
 
 ```bash
-# Запуск unit-тестов:
+# Run unit tests
 gradle testDebugUnitTest
 
-# Сборка debug APK:
+# Build debug APK
 gradle assembleDebug
 ```
 
-Готовый APK собирается с именем `text-explorer-v<versionName>-<buildType>.apk` в `app/build/outputs/apk/debug/`.
+Built APKs are named `text-explorer-v<versionName>-<buildType>.apk` in `app/build/outputs/apk/debug/`.
+
+## Project Structure
+
+- `app/src/main/java/com/textexplorer/app/data/model/` — file, tab, filter, sort, clipboard, trash, and bookmark models
+- `app/src/main/java/com/textexplorer/app/data/files/` — `FileRepository`, `FileTypeDetector`, `StorageHelper`, `ThumbnailCache`, `TrashManager`
+- `app/src/main/java/com/textexplorer/app/data/archive/` — `ArchiveManager` (`ZIP`, `TAR`, `TAR.GZ`, `GZ`, Zip-Slip protection)
+- `app/src/main/java/com/textexplorer/app/data/provider/` — `TextExplorerDocumentsProvider` (Android SAF integration)
+- `app/src/main/java/com/textexplorer/app/data/shell/` — `ShellRunner`, `TermuxHelper`
+- `app/src/main/java/com/textexplorer/app/ui/` — Jetpack Compose UI (`explorer/`, `editor/`, `archive/`, `terminal/`, `viewer/`, `trash/`, `MainViewModel`)
+- `app/src/test/java/com/textexplorer/app/` — JVM unit tests
+
+## License
+
+Licensed under the [MIT License](LICENSE).

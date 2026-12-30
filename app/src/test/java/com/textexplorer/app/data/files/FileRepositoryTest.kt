@@ -1,6 +1,7 @@
 package com.textexplorer.app.data.files
 
 import com.textexplorer.app.data.model.ClipboardOperation
+import com.textexplorer.app.data.model.ConflictResolution
 import com.textexplorer.app.data.model.FileFilter
 import com.textexplorer.app.data.model.SortOption
 import org.junit.Assert.assertEquals
@@ -242,5 +243,53 @@ class FileRepositoryTest {
         assertTrue(sameDirMove.isFailure)
         assertTrue(smallFile.exists())
         assertTrue(bigFile.exists())
+    }
+
+    @Test
+    fun `handles copy and move conflicts with replace skip and keep both`() {
+        val root = tempFolder.newFolder("conflicts_root")
+        val srcDir = File(root, "src").apply { mkdir() }
+        val dstDir = File(root, "dst").apply { mkdir() }
+
+        val srcReplace = File(srcDir, "a.txt").apply { writeText("new_a") }
+        val dstA = File(dstDir, "a.txt").apply { writeText("old_a") }
+
+        val srcSkip = File(srcDir, "b.txt").apply { writeText("new_b") }
+        val dstB = File(dstDir, "b.txt").apply { writeText("old_b") }
+
+        val srcRename = File(srcDir, "c.txt").apply { writeText("new_c") }
+        val dstC = File(dstDir, "c.txt").apply { writeText("old_c") }
+
+        val replaceOut = FileRepository.copyOrMoveSingle(
+            source = srcReplace,
+            destinationDir = dstDir,
+            operation = ClipboardOperation.COPY,
+            conflictResolution = ConflictResolution.REPLACE
+        ).getOrThrow()
+        assertEquals(FileRepository.CopyMoveOutcome.COPIED, replaceOut)
+        assertEquals("new_a", dstA.readText())
+
+        val skipOut = FileRepository.copyOrMoveSingle(
+            source = srcSkip,
+            destinationDir = dstDir,
+            operation = ClipboardOperation.MOVE,
+            conflictResolution = ConflictResolution.SKIP
+        ).getOrThrow()
+        assertEquals(FileRepository.CopyMoveOutcome.SKIPPED, skipOut)
+        assertEquals("old_b", dstB.readText())
+        assertTrue(srcSkip.exists())
+
+        val renameOut = FileRepository.copyOrMoveSingle(
+            source = srcRename,
+            destinationDir = dstDir,
+            operation = ClipboardOperation.MOVE,
+            conflictResolution = ConflictResolution.KEEP_BOTH
+        ).getOrThrow()
+        assertEquals(FileRepository.CopyMoveOutcome.MOVED, renameOut)
+        assertEquals("old_c", dstC.readText())
+        assertFalse(srcRename.exists())
+        val copyTarget = File(dstDir, "c (копия).txt")
+        assertTrue(copyTarget.exists())
+        assertEquals("new_c", copyTarget.readText())
     }
 }

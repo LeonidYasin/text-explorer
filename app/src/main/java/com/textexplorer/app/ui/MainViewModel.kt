@@ -14,8 +14,10 @@ import com.textexplorer.app.data.files.FileTypeDetector
 import com.textexplorer.app.data.files.LineEnding
 import com.textexplorer.app.data.files.StorageHelper
 import com.textexplorer.app.data.files.TextEncoding
+import com.textexplorer.app.data.files.TrashManager
 import com.textexplorer.app.data.model.BookmarkItem
 import com.textexplorer.app.data.model.ClipboardOperation
+import com.textexplorer.app.data.model.ConflictResolution
 import com.textexplorer.app.data.model.ExplorerViewMode
 import com.textexplorer.app.data.model.FileClipboard
 import com.textexplorer.app.data.model.FileEntry
@@ -25,6 +27,7 @@ import com.textexplorer.app.data.model.RecentFileItem
 import com.textexplorer.app.data.model.SortOption
 import com.textexplorer.app.data.model.StorageVolumeInfo
 import com.textexplorer.app.data.model.ThemeMode
+import com.textexplorer.app.data.model.TrashItem
 import com.textexplorer.app.data.prefs.AppPreferences
 import com.textexplorer.app.data.shell.BuiltinResult
 import com.textexplorer.app.data.shell.ShellProcessRunner
@@ -109,6 +112,9 @@ data class ExplorerUiState(
     val clipboard: FileClipboard? = null,
     val isPasting: Boolean = false,
     val showPasteDestinationDialog: Boolean = false,
+    val pasteConflict: PasteConflictPrompt? = null,
+    val trashCount: Int = 0,
+    val trashSizeBytes: Long = 0L,
     val pickerConfig: PickerConfig? = null,
     val incomingShare: IncomingShareState? = null,
     val bookmarks: List<BookmarkItem> = emptyList(),
@@ -169,6 +175,22 @@ data class PendingOpenConfirm(
     val entry: FileEntry,
     val isBinaryWarning: Boolean,
     val isLargeWarning: Boolean
+)
+
+data class PasteConflictPrompt(
+    val source: FileEntry,
+    val existingTarget: FileEntry,
+    val operation: ClipboardOperation,
+    val remainingCount: Int
+)
+
+private data class PendingPasteBatch(
+    val remainingSources: MutableList<String>,
+    val destinationDir: File,
+    val operation: ClipboardOperation,
+    var processedCount: Int = 0,
+    var skippedCount: Int = 0,
+    var applyToAll: ConflictResolution? = null
 )
 
 data class EditorUiState(
@@ -257,6 +279,7 @@ private sealed interface PendingTermuxAction {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = AppPreferences(application)
+    private val trashManager = TrashManager.create(application)
     private val undoManager = UndoRedoManager()
     private val shellRunner = ShellProcessRunner()
     private var shellSession: ShellSession? = null
@@ -264,6 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var nextTerminalLineId: Long = 1L
     private var pendingApkInstallPath: String? = null
     private var pendingTermuxAction: PendingTermuxAction? = null
+    private var pendingPasteBatch: PendingPasteBatch? = null
 
     private val initialDir = StorageHelper.resolveInitialDirectory(
         application,
@@ -313,6 +337,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _imageViewerState = MutableStateFlow<ImageViewerUiState?>(null)
     val imageViewerState: StateFlow<ImageViewerUiState?> = _imageViewerState.asStateFlow()
 
+    private val _trashState = MutableStateFlow<List<TrashItem>?>(null)
+    val trashState: StateFlow<List<TrashItem>?> = _trashState.asStateFlow()
+
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
@@ -324,6 +351,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         loadCurrentDirectory()
+        refreshTrashSummary()
     }
 
     private fun updateTab(
@@ -1073,6 +1101,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshTrashSummary() {
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) { trashManager.listItems() }
+            val totalSize = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            _explorerState.update {
+                it.copy(trashCount = items.size, trashSizeBytes = totalSize)
+            }
+            if (_trashState.value != null) {
+                _trashState.value = items
+            }
+        }
+    }
+
+    fun openTrash() {
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) { trashManager.listItems() }
+            _explorerState.update {
+                it.copy(
+                    trashCount = items.size,
+                    trashSizeBytes = items.sumOf { entry -> entry.sizeBytes.coerceAtLeast(0L) }
+                )
+            }
+            _trashState.value = items
+        }
+    }
+
+    fun closeTrash() {
+        _trashState.value = null
+    }
+
+    fun restoreTrashItems(itemIds: Collection<String>) {
+        if (itemIds.isEmpty()) return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                trashManager.restoreItems(itemIds)
+            }
+            result.fold(
+                onSuccess = { count ->
+                    _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
+                    refreshTrashSummary()
+                    reloadVisibleTabs()
+                    emitMessage("Восстановлено из корзины: $count")
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка восстановления") }
+            )
+        }
+    }
+
+    fun deleteTrashPermanently(itemIds: Collection<String>) {
+        if (itemIds.isEmpty()) return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                trashManager.deletePermanently(itemIds)
+            }
+            result.fold(
+                onSuccess = { count ->
+                    refreshTrashSummary()
+                    emitMessage("Удалено навсегда: $count")
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка удаления") }
+            )
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                trashManager.emptyTrash()
+            }
+            result.fold(
+                onSuccess = { count ->
+                    refreshTrashSummary()
+                    emitMessage("Корзина очищена ($count)")
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка очистки корзины") }
+            )
+        }
+    }
+
+    fun movePathsToTrash(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val files = paths.map { File(it) }
+            val result = withContext(Dispatchers.IO) {
+                trashManager.moveToTrash(files)
+            }
+            result.fold(
+                onSuccess = { count ->
+                    _explorerState.update { state ->
+                        state.copy(
+                            folderStatsCache = emptyMap(),
+                            tabs = state.tabs.map { it.copy(selectedPaths = emptySet()) }
+                        )
+                    }
+                    refreshTrashSummary()
+                    reloadVisibleTabs()
+                    emitMessage("Перемещено в корзину: $count")
+                },
+                onFailure = { emitMessage(it.message ?: "Не удалось переместить в корзину") }
+            )
+        }
+    }
+
     fun deletePaths(paths: Collection<String>) {
         if (paths.isEmpty()) return
         viewModelScope.launch {
@@ -1089,7 +1220,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     reloadVisibleTabs()
-                    emitMessage("Удалено объектов: $count")
+                    emitMessage("Удалено навсегда: $count")
                 },
                 onFailure = { emitMessage(it.message ?: "Ошибка удаления") }
             )
@@ -1139,7 +1270,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearClipboard() {
-        _explorerState.update { it.copy(clipboard = null, showPasteDestinationDialog = false) }
+        pendingPasteBatch = null
+        _explorerState.update {
+            it.copy(
+                clipboard = null,
+                showPasteDestinationDialog = false,
+                pasteConflict = null,
+                isPasting = false
+            )
+        }
     }
 
     fun pasteClipboard(targetDirectoryPath: String? = null) {
@@ -1152,36 +1291,193 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val destDir = File(rawDest)
-        _explorerState.update { it.copy(isPasting = true) }
+        if (!destDir.exists() || !destDir.isDirectory || !destDir.canWrite()) {
+            emitMessage("Нет прав на запись в выбранную папку")
+            return
+        }
+
+        val batch = PendingPasteBatch(
+            remainingSources = clip.sourcePaths.toMutableList(),
+            destinationDir = destDir,
+            operation = clip.operation
+        )
+        pendingPasteBatch = batch
+        _explorerState.update {
+            it.copy(
+                isPasting = true,
+                showPasteDestinationDialog = false,
+                pasteConflict = null
+            )
+        }
+        continuePendingPasteBatch()
+    }
+
+    fun resolvePasteConflict(resolution: ConflictResolution, applyToAll: Boolean) {
+        val batch = pendingPasteBatch ?: return
+        if (batch.remainingSources.isEmpty()) return
+        if (applyToAll) {
+            batch.applyToAll = resolution
+        }
+        val sourcePath = batch.remainingSources.removeAt(0)
+        _explorerState.update { it.copy(pasteConflict = null, isPasting = true) }
+
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                FileRepository.copyOrMove(
-                    sources = clip.sourcePaths.map { File(it) },
-                    destinationDir = destDir,
-                    operation = clip.operation
+            val outcomeResult = withContext(Dispatchers.IO) {
+                FileRepository.copyOrMoveSingle(
+                    source = File(sourcePath),
+                    destinationDir = batch.destinationDir,
+                    operation = batch.operation,
+                    conflictResolution = resolution
                 )
             }
-            result.fold(
-                onSuccess = { count ->
-                    _explorerState.update {
-                        it.copy(
-                            clipboard = null,
-                            showPasteDestinationDialog = false,
-                            isPasting = false,
-                            folderStatsCache = emptyMap()
-                        )
+            outcomeResult.fold(
+                onSuccess = { outcome ->
+                    if (outcome == FileRepository.CopyMoveOutcome.SKIPPED) {
+                        batch.skippedCount++
+                    } else {
+                        batch.processedCount++
                     }
-                    reloadVisibleTabs()
-                    val actionText = if (clip.operation == ClipboardOperation.COPY) "Скопировано" else "Перемещено"
-                    val destName = destDir.name.ifBlank { destDir.absolutePath }
-                    emitMessage("$actionText в «$destName» ($count)")
+                    continuePendingPasteBatch()
                 },
                 onFailure = { err ->
-                    _explorerState.update { it.copy(isPasting = false) }
-                    emitMessage(err.message ?: "Ошибка вставки")
+                    finishPasteBatchWithError(err.message ?: "Ошибка вставки")
                 }
             )
         }
+    }
+
+    fun cancelPasteConflict() {
+        pendingPasteBatch = null
+        _explorerState.update {
+            it.copy(
+                pasteConflict = null,
+                clipboard = null,
+                isPasting = false,
+                showPasteDestinationDialog = false,
+                folderStatsCache = emptyMap()
+            )
+        }
+        reloadVisibleTabs()
+        emitMessage("Операция вставки отменена")
+    }
+
+    private fun continuePendingPasteBatch() {
+        val batch = pendingPasteBatch ?: return
+        viewModelScope.launch {
+            val stepResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val destCanonical = batch.destinationDir.canonicalPath
+                    while (batch.remainingSources.isNotEmpty()) {
+                        val srcPath = batch.remainingSources.first()
+                        val srcFile = File(srcPath)
+                        if (!srcFile.exists()) {
+                            throw java.io.IOException("Источник не найден: ${srcFile.name}")
+                        }
+                        val srcCanonical = srcFile.canonicalPath
+                        if (srcFile.isDirectory &&
+                            (destCanonical == srcCanonical || destCanonical.startsWith("$srcCanonical${File.separator}"))
+                        ) {
+                            throw java.io.IOException("Нельзя ${if (batch.operation == ClipboardOperation.COPY) "копировать" else "переместить"} папку «${srcFile.name}» внутрь самой себя")
+                        }
+
+                        val rawTarget = File(batch.destinationDir, srcFile.name)
+                        val sameParentMove = batch.operation == ClipboardOperation.MOVE &&
+                            srcFile.parentFile?.canonicalPath == destCanonical
+
+                        if (rawTarget.exists() && !sameParentMove) {
+                            val policy = batch.applyToAll
+                            if (policy == null) {
+                                return@runCatching PasteConflictPrompt(
+                                    source = FileRepository.toFileEntry(srcFile),
+                                    existingTarget = FileRepository.toFileEntry(rawTarget),
+                                    operation = batch.operation,
+                                    remainingCount = (batch.remainingSources.size - 1).coerceAtLeast(0)
+                                )
+                            } else {
+                                batch.remainingSources.removeAt(0)
+                                val out = FileRepository.copyOrMoveSingle(
+                                    source = srcFile,
+                                    destinationDir = batch.destinationDir,
+                                    operation = batch.operation,
+                                    conflictResolution = policy
+                                ).getOrThrow()
+                                if (out == FileRepository.CopyMoveOutcome.SKIPPED) {
+                                    batch.skippedCount++
+                                } else {
+                                    batch.processedCount++
+                                }
+                            }
+                        } else if (sameParentMove) {
+                            batch.remainingSources.removeAt(0)
+                            batch.skippedCount++
+                        } else {
+                            batch.remainingSources.removeAt(0)
+                            val out = FileRepository.copyOrMoveSingle(
+                                source = srcFile,
+                                destinationDir = batch.destinationDir,
+                                operation = batch.operation,
+                                conflictResolution = ConflictResolution.KEEP_BOTH
+                            ).getOrThrow()
+                            if (out == FileRepository.CopyMoveOutcome.SKIPPED) {
+                                batch.skippedCount++
+                            } else {
+                                batch.processedCount++
+                            }
+                        }
+                    }
+                    null
+                }
+            }
+
+            stepResult.fold(
+                onSuccess = { conflict ->
+                    if (conflict != null) {
+                        _explorerState.update { it.copy(pasteConflict = conflict, isPasting = false) }
+                    } else {
+                        pendingPasteBatch = null
+                        _explorerState.update {
+                            it.copy(
+                                clipboard = null,
+                                showPasteDestinationDialog = false,
+                                pasteConflict = null,
+                                isPasting = false,
+                                folderStatsCache = emptyMap()
+                            )
+                        }
+                        reloadVisibleTabs()
+                        val destName = batch.destinationDir.name.ifBlank { batch.destinationDir.absolutePath }
+                        val actionText = if (batch.operation == ClipboardOperation.COPY) "Скопировано" else "Перемещено"
+                        val msg = buildString {
+                            if (batch.processedCount > 0) {
+                                append("$actionText в «$destName»: ${batch.processedCount}")
+                            } else {
+                                append("Операция завершена")
+                            }
+                            if (batch.skippedCount > 0) {
+                                append(" (пропущено: ${batch.skippedCount})")
+                            }
+                        }
+                        emitMessage(msg)
+                    }
+                },
+                onFailure = { err ->
+                    finishPasteBatchWithError(err.message ?: "Ошибка вставки")
+                }
+            )
+        }
+    }
+
+    private fun finishPasteBatchWithError(message: String) {
+        pendingPasteBatch = null
+        _explorerState.update {
+            it.copy(
+                isPasting = false,
+                pasteConflict = null,
+                folderStatsCache = emptyMap()
+            )
+        }
+        reloadVisibleTabs()
+        emitMessage(message)
     }
 
     fun toggleCurrentDirectoryBookmark(tabId: String = _explorerState.value.activeTabId) {
@@ -1333,7 +1629,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteImageInViewer(path: String) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                FileRepository.deleteEntries(listOf(File(path)))
+                trashManager.moveToTrash(listOf(File(path)))
             }
             result.fold(
                 onSuccess = {
@@ -1350,8 +1646,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
+                    refreshTrashSummary()
                     reloadVisibleTabs()
-                    emitMessage("Удалено: ${File(path).name}")
+                    emitMessage("В корзине: ${File(path).name}")
                 },
                 onFailure = { emitMessage(it.message ?: "Ошибка удаления") }
             )
