@@ -19,6 +19,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.textexplorer.app.data.model.StorageVolumeInfo
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -444,6 +446,96 @@ object StorageHelper {
                     }
                 }
         }.getOrNull()
+    }
+
+    fun getFileProviderUri(context: Context, file: File): Uri {
+        return FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+    }
+
+    fun resolveFolderUriToPath(context: Context, uri: Uri): String? {
+        if (uri.scheme == "file") {
+            return uri.path?.takeIf { File(it).isDirectory }
+        }
+        if (uri.authority == "${context.packageName}.documents") {
+            val seg = uri.lastPathSegment ?: return null
+            val candidate = File(seg)
+            if (candidate.exists() && candidate.isDirectory) return candidate.absolutePath
+        }
+        if (uri.authority == "com.android.externalstorage.documents") {
+            val docId = uri.lastPathSegment ?: return null
+            if (docId.startsWith("primary:")) {
+                val rel = docId.removePrefix("primary:").trimStart('/')
+                val candidate = if (rel.isEmpty()) getPrimaryRoot() else File(getPrimaryRoot(), rel)
+                if (candidate.exists() && candidate.isDirectory) return candidate.absolutePath
+            }
+        }
+        val rawPath = uri.path
+        if (!rawPath.isNullOrBlank()) {
+            val direct = File(rawPath)
+            if (direct.exists() && direct.isDirectory) return direct.absolutePath
+            // Handle some FileProvider-like /external_files/... URIs
+            if (rawPath.startsWith("/external_files/")) {
+                val candidate = File(getPrimaryRoot(), rawPath.removePrefix("/external_files/"))
+                if (candidate.exists() && candidate.isDirectory) return candidate.absolutePath
+            }
+            if (rawPath.startsWith("/root_files/")) {
+                val candidate = File("/" + rawPath.removePrefix("/root_files/"))
+                if (candidate.exists() && candidate.isDirectory) return candidate.absolutePath
+            }
+        }
+        return null
+    }
+
+    fun importSharedUrisToDirectory(
+        context: Context,
+        uris: List<Uri>,
+        sharedText: String?,
+        destinationDir: File
+    ): Result<List<File>> = runCatching {
+        if (!destinationDir.exists() || !destinationDir.isDirectory || !destinationDir.canWrite()) {
+            throw IOException("Нет прав на запись в папку ${destinationDir.name}")
+        }
+        val saved = mutableListOf<File>()
+        uris.forEachIndexed { index, uri ->
+            val rawName = queryUriDisplayName(context, uri)
+                ?.replace('/', '_')
+                ?.replace('\\', '_')
+                ?.takeIf { it.isNotBlank() }
+                ?: "shared_file_${index + 1}"
+            val target = uniqueFileInDir(destinationDir, rawName)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            } ?: throw IOException("Не удалось прочитать файл: $rawName")
+            saved.add(target)
+        }
+        if (uris.isEmpty() && !sharedText.isNullOrBlank()) {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val target = uniqueFileInDir(destinationDir, "shared_$stamp.txt")
+            target.writeText(sharedText, Charsets.UTF_8)
+            saved.add(target)
+        }
+        saved
+    }
+
+    private fun uniqueFileInDir(dir: File, fileName: String): File {
+        val candidate = File(dir, fileName)
+        if (!candidate.exists()) return candidate
+        val dot = fileName.lastIndexOf('.')
+        val base = if (dot > 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot > 0) fileName.substring(dot) else ""
+        var i = 1
+        while (true) {
+            val next = File(dir, "$base ($i)$ext")
+            if (!next.exists()) return next
+            i++
+        }
     }
 
     fun formatSize(bytes: Long): String {

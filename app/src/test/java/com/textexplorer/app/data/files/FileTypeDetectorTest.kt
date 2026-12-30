@@ -82,4 +82,16 @@ class FileTypeDetectorTest {
         assertTrue(FileTypeDetector.isRunnableScript(shebangFile))
         assertFalse(FileTypeDetector.isRunnableScript(plainText))
     }
+
+    @Test
+    fun `detects raster image and video extensions`() {
+        assertTrue(FileTypeDetector.isImageFile("photo.JPG"))
+        assertTrue(FileTypeDetector.isImageFile("screen.png"))
+        assertTrue(FileTypeDetector.isImageFile("pic.webp"))
+        assertFalse(FileTypeDetector.isImageFile("doc.txt"))
+
+        assertTrue(FileTypeDetector.isVideoFile("clip.mp4"))
+        assertTrue(FileTypeDetector.isVideoFile("movie.MKV"))
+        assertFalse(FileTypeDetector.isVideoFile("photo.jpg"))
+    }
 }

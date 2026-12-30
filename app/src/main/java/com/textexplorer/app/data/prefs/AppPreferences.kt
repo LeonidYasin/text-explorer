@@ -3,6 +3,7 @@ package com.textexplorer.app.data.prefs
 import android.content.Context
 import android.os.Environment
 import com.textexplorer.app.data.model.BookmarkItem
+import com.textexplorer.app.data.model.ExplorerViewMode
 import com.textexplorer.app.data.model.RecentFileItem
 import com.textexplorer.app.data.model.SortOption
 import com.textexplorer.app.data.model.ThemeMode
@@ -67,6 +68,13 @@ class AppPreferences(context: Context) {
         }
         set(value) = prefs.edit().putString(KEY_THEME_MODE, value.name).apply()
 
+    var explorerViewMode: ExplorerViewMode
+        get() {
+            val raw = prefs.getString(KEY_VIEW_MODE, ExplorerViewMode.LIST.name)
+            return ExplorerViewMode.entries.firstOrNull { it.name == raw } ?: ExplorerViewMode.LIST
+        }
+        set(value) = prefs.edit().putString(KEY_VIEW_MODE, value.name).apply()
+
     fun getBookmarks(): List<BookmarkItem> {
         val raw = prefs.getString(KEY_BOOKMARKS, null)
         if (raw.isNullOrBlank()) {
@@ -80,7 +88,12 @@ class AppPreferences(context: Context) {
                     val name = obj.optString("name")
                     val path = obj.optString("path")
                     if (name.isNotBlank() && path.isNotBlank()) {
-                        add(BookmarkItem(name = name, path = path))
+                        val isDir = if (obj.has("isDirectory")) {
+                            obj.optBoolean("isDirectory", true)
+                        } else {
+                            File(path).let { !it.exists() || it.isDirectory }
+                        }
+                        add(BookmarkItem(name = name, path = path, isDirectory = isDir))
                     }
                 }
             }
@@ -94,6 +107,7 @@ class AppPreferences(context: Context) {
                 JSONObject().apply {
                     put("name", item.name)
                     put("path", item.path)
+                    put("isDirectory", item.isDirectory)
                 }
             )
         }
@@ -165,6 +179,7 @@ class AppPreferences(context: Context) {
         private const val KEY_EDITOR_SYMBOL_BAR = "editor_symbol_bar"
         private const val KEY_UI_FONT_SCALE = "ui_font_scale"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_VIEW_MODE = "explorer_view_mode"
         private const val KEY_BOOKMARKS = "bookmarks_json"
         private const val KEY_RECENT_FILES = "recent_files_json"
         private const val MAX_RECENT_FILES = 15

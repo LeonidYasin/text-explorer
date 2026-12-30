@@ -42,6 +42,8 @@ object FileRepository {
         val isApk = !isDir && FileTypeDetector.isApkFile(name)
         val isScript = !isDir && (FileTypeDetector.isScriptName(name) || (isLikelyText && FileTypeDetector.hasShebang(file)))
         val isArchive = !isDir && ArchiveManager.isArchiveName(name)
+        val isImage = !isDir && FileTypeDetector.isImageFile(name)
+        val isVideo = !isDir && FileTypeDetector.isVideoFile(name)
         return FileEntry(
             path = file.absolutePath,
             name = name,
@@ -56,6 +58,8 @@ object FileRepository {
             isApk = isApk,
             isScript = isScript,
             isArchive = isArchive,
+            isImage = isImage,
+            isVideo = isVideo,
             itemCount = childCount
         )
     }

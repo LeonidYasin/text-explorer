@@ -106,7 +106,25 @@ object FileTypeDetector {
         "sh", "bash", "mksh", "zsh", "fish", "ksh", "py", "js", "mjs", "rb", "pl", "lua"
     )
 
+    private val imageExtensions = setOf(
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif"
+    )
+
+    private val videoExtensions = setOf(
+        "mp4", "mkv", "avi", "mov", "webm", "flv", "3gp", "m4v"
+    )
+
     fun isApkFile(fileName: String): Boolean = extractExtension(fileName) == "apk"
+
+    fun isImageFile(fileName: String): Boolean {
+        val ext = extractExtension(fileName)
+        return ext.isNotEmpty() && ext in imageExtensions
+    }
+
+    fun isVideoFile(fileName: String): Boolean {
+        val ext = extractExtension(fileName)
+        return ext.isNotEmpty() && ext in videoExtensions
+    }
 
     fun isScriptName(fileName: String): Boolean {
         val ext = extractExtension(fileName)

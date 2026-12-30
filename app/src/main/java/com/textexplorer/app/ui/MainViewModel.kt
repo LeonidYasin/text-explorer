@@ -16,6 +16,7 @@ import com.textexplorer.app.data.files.StorageHelper
 import com.textexplorer.app.data.files.TextEncoding
 import com.textexplorer.app.data.model.BookmarkItem
 import com.textexplorer.app.data.model.ClipboardOperation
+import com.textexplorer.app.data.model.ExplorerViewMode
 import com.textexplorer.app.data.model.FileClipboard
 import com.textexplorer.app.data.model.FileEntry
 import com.textexplorer.app.data.model.FileFilter
@@ -49,24 +50,67 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
-data class ExplorerUiState(
-    val hasStorageAccess: Boolean = false,
-    val rootPath: String = "",
-    val currentDirectory: String = "",
+data class ExplorerTabState(
+    val id: String = UUID.randomUUID().toString(),
+    val currentDirectory: String,
     val canNavigateUp: Boolean = false,
     val entries: List<FileEntry> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
-    val showHidden: Boolean = true,
     val sortOption: SortOption = SortOption.NAME_ASC,
     val filter: FileFilter = FileFilter.ALL,
     val searchQuery: String = "",
+    val isSearchVisible: Boolean = false,
     val isRecursiveSearch: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
+    val currentVolumeStats: Pair<Long, Long>? = null,
+    val viewMode: ExplorerViewMode = ExplorerViewMode.LIST
+) {
+    val isStorageRootsView: Boolean
+        get() = currentDirectory == StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH
+
+    fun displayTitle(rootPath: String): String = when {
+        isStorageRootsView -> "Диски"
+        currentDirectory == rootPath -> "Память"
+        else -> File(currentDirectory).name.ifBlank { currentDirectory }
+    }
+}
+
+data class PickerConfig(
+    val allowMultiple: Boolean = false,
+    val mimeFilter: String = "*/*"
+)
+
+data class IncomingShareState(
+    val uris: List<Uri>,
+    val sharedText: String?,
+    val isImporting: Boolean = false
+)
+
+data class ImageViewerUiState(
+    val imagePaths: List<String>,
+    val currentIndex: Int
+) {
+    val currentPath: String
+        get() = imagePaths.getOrElse(currentIndex) { "" }
+}
+
+data class ExplorerUiState(
+    val hasStorageAccess: Boolean = false,
+    val rootPath: String = "",
+    val tabs: List<ExplorerTabState> = emptyList(),
+    val activeTabId: String = "",
+    val primaryTabId: String = "",
+    val secondaryTabId: String? = null,
+    val isSplitView: Boolean = false,
+    val showHidden: Boolean = true,
     val clipboard: FileClipboard? = null,
     val isPasting: Boolean = false,
     val showPasteDestinationDialog: Boolean = false,
+    val pickerConfig: PickerConfig? = null,
+    val incomingShare: IncomingShareState? = null,
     val bookmarks: List<BookmarkItem> = emptyList(),
     val recentFiles: List<RecentFileItem> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -78,13 +122,47 @@ data class ExplorerUiState(
     val editorShowSymbolBar: Boolean = true,
     val isTermuxInstalled: Boolean = false,
     val storageVolumes: List<StorageVolumeInfo> = emptyList(),
-    val currentVolumeStats: Pair<Long, Long>? = null,
     val folderStatsCache: Map<String, FolderStats> = emptyMap(),
     val loadingFolderStatsPaths: Set<String> = emptySet(),
     val pendingOpenConfirm: PendingOpenConfirm? = null
 ) {
+    val activeTab: ExplorerTabState
+        get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+
+    val primaryTab: ExplorerTabState
+        get() = tabs.firstOrNull { it.id == primaryTabId } ?: tabs.first()
+
+    val secondaryTab: ExplorerTabState?
+        get() = secondaryTabId?.let { sec -> tabs.firstOrNull { it.id == sec } }
+
+    val currentDirectory: String
+        get() = activeTab.currentDirectory
+    val canNavigateUp: Boolean
+        get() = activeTab.canNavigateUp
+    val entries: List<FileEntry>
+        get() = activeTab.entries
+    val isLoading: Boolean
+        get() = activeTab.isLoading
+    val errorMessage: String?
+        get() = activeTab.errorMessage
+    val sortOption: SortOption
+        get() = activeTab.sortOption
+    val filter: FileFilter
+        get() = activeTab.filter
+    val searchQuery: String
+        get() = activeTab.searchQuery
+    val isSearchVisible: Boolean
+        get() = activeTab.isSearchVisible
+    val isRecursiveSearch: Boolean
+        get() = activeTab.isRecursiveSearch
+    val selectedPaths: Set<String>
+        get() = activeTab.selectedPaths
+    val currentVolumeStats: Pair<Long, Long>?
+        get() = activeTab.currentVolumeStats
+    val viewMode: ExplorerViewMode
+        get() = activeTab.viewMode
     val isStorageRootsView: Boolean
-        get() = currentDirectory == StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH
+        get() = activeTab.isStorageRootsView
 }
 
 data class PendingOpenConfirm(
@@ -168,6 +246,7 @@ data class ArchiveViewerUiState(
 sealed interface UiActionEvent {
     data object RequestUnknownAppSourcesPermission : UiActionEvent
     data object RequestTermuxPermission : UiActionEvent
+    data class ReturnPickedFiles(val paths: List<String>) : UiActionEvent
 }
 
 private sealed interface PendingTermuxAction {
@@ -186,16 +265,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingApkInstallPath: String? = null
     private var pendingTermuxAction: PendingTermuxAction? = null
 
+    private val initialDir = StorageHelper.resolveInitialDirectory(
+        application,
+        prefs.lastDirectory
+    ).absolutePath
+
+    private val initialTab = ExplorerTabState(
+        id = "tab_1",
+        currentDirectory = initialDir,
+        sortOption = prefs.sortOption,
+        viewMode = prefs.explorerViewMode
+    )
+
     private val _explorerState = MutableStateFlow(
         ExplorerUiState(
             hasStorageAccess = StorageHelper.hasAllFilesAccess(application),
             rootPath = StorageHelper.getPrimaryRoot().absolutePath,
-            currentDirectory = StorageHelper.resolveInitialDirectory(
-                application,
-                prefs.lastDirectory
-            ).absolutePath,
+            tabs = listOf(initialTab),
+            activeTabId = initialTab.id,
+            primaryTabId = initialTab.id,
+            secondaryTabId = null,
+            isSplitView = false,
             showHidden = prefs.showHiddenFiles,
-            sortOption = prefs.sortOption,
             bookmarks = prefs.getBookmarks(),
             recentFiles = prefs.getRecentFiles(),
             themeMode = prefs.themeMode,
@@ -219,17 +310,276 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _archiveState = MutableStateFlow<ArchiveViewerUiState?>(null)
     val archiveState: StateFlow<ArchiveViewerUiState?> = _archiveState.asStateFlow()
 
+    private val _imageViewerState = MutableStateFlow<ImageViewerUiState?>(null)
+    val imageViewerState: StateFlow<ImageViewerUiState?> = _imageViewerState.asStateFlow()
+
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
     private val _actionEvents = MutableSharedFlow<UiActionEvent>(extraBufferCapacity = 8)
     val actionEvents: SharedFlow<UiActionEvent> = _actionEvents.asSharedFlow()
 
-    private var loadJob: Job? = null
+    private val loadJobs = mutableMapOf<String, Job>()
     private var folderSizingJob: Job? = null
 
     init {
         loadCurrentDirectory()
+    }
+
+    private fun updateTab(
+        tabId: String,
+        transform: (ExplorerTabState) -> ExplorerTabState
+    ) {
+        _explorerState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) transform(tab) else tab
+                }
+            )
+        }
+    }
+
+    private fun visibleTabIds(state: ExplorerUiState = _explorerState.value): List<String> {
+        return if (state.isSplitView && state.secondaryTabId != null) {
+            listOf(state.primaryTabId, state.secondaryTabId).distinct()
+        } else {
+            listOf(state.activeTabId)
+        }
+    }
+
+    private fun reloadVisibleTabs() {
+        visibleTabIds().forEach { loadTabDirectory(it) }
+    }
+
+    fun setPickerConfig(config: PickerConfig?) {
+        _explorerState.update { state ->
+            val clearedTabs = if (config != null) {
+                state.tabs.map { it.copy(selectedPaths = emptySet()) }
+            } else {
+                state.tabs
+            }
+            state.copy(
+                pickerConfig = config,
+                tabs = clearedTabs
+            )
+        }
+    }
+
+    fun confirmPickedSelection() {
+        val selected = _explorerState.value.activeTab.entries
+            .filter { !it.isDirectory && it.path in _explorerState.value.activeTab.selectedPaths }
+            .map { it.path }
+        if (selected.isEmpty()) {
+            emitMessage("Выберите хотя бы один файл")
+            return
+        }
+        _actionEvents.tryEmit(UiActionEvent.ReturnPickedFiles(selected))
+    }
+
+    fun startIncomingShare(uris: List<Uri>, sharedText: String?) {
+        if (uris.isEmpty() && sharedText.isNullOrBlank()) return
+        _editorState.value = null
+        _terminalState.value = null
+        _archiveState.value = null
+        _imageViewerState.value = null
+        _explorerState.update {
+            it.copy(incomingShare = IncomingShareState(uris = uris, sharedText = sharedText))
+        }
+    }
+
+    fun dismissIncomingShare() {
+        _explorerState.update { it.copy(incomingShare = null) }
+    }
+
+    fun saveIncomingShareToDirectory(destPath: String) {
+        val share = _explorerState.value.incomingShare ?: return
+        if (share.isImporting) return
+        val destDir = File(destPath)
+        _explorerState.update { it.copy(incomingShare = share.copy(isImporting = true)) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                StorageHelper.importSharedUrisToDirectory(
+                    context = getApplication(),
+                    uris = share.uris,
+                    sharedText = share.sharedText,
+                    destinationDir = destDir
+                )
+            }
+            result.fold(
+                onSuccess = { savedFiles ->
+                    _explorerState.update { it.copy(incomingShare = null, folderStatsCache = emptyMap()) }
+                    openDirectory(destDir.absolutePath)
+                    reloadVisibleTabs()
+                    emitMessage("Сохранено в «${destDir.name}»: ${savedFiles.size}")
+                },
+                onFailure = { err ->
+                    _explorerState.update {
+                        it.copy(incomingShare = it.incomingShare?.copy(isImporting = false))
+                    }
+                    emitMessage(err.message ?: "Ошибка сохранения файлов")
+                }
+            )
+        }
+    }
+
+    fun openNewTab(
+        initialPath: String? = null,
+        switchToTab: Boolean = true
+    ) {
+        val state = _explorerState.value
+        val fallbackDir = if (state.activeTab.isStorageRootsView) {
+            state.rootPath
+        } else {
+            state.activeTab.currentDirectory
+        }
+        val targetPath = initialPath ?: fallbackDir
+        val newTab = ExplorerTabState(
+            id = "tab_${System.currentTimeMillis()}_${state.tabs.size}",
+            currentDirectory = targetPath,
+            sortOption = state.activeTab.sortOption,
+            viewMode = state.activeTab.viewMode
+        )
+        _explorerState.update { cur ->
+            val updatedTabs = cur.tabs + newTab
+            if (!switchToTab) {
+                cur.copy(tabs = updatedTabs)
+            } else if (cur.isSplitView) {
+                val replaceSecondary = cur.activeTabId == cur.secondaryTabId
+                cur.copy(
+                    tabs = updatedTabs,
+                    activeTabId = newTab.id,
+                    primaryTabId = if (!replaceSecondary) newTab.id else cur.primaryTabId,
+                    secondaryTabId = if (replaceSecondary) newTab.id else cur.secondaryTabId
+                )
+            } else {
+                cur.copy(
+                    tabs = updatedTabs,
+                    activeTabId = newTab.id,
+                    primaryTabId = newTab.id
+                )
+            }
+        }
+        loadTabDirectory(newTab.id)
+    }
+
+    fun selectTab(tabId: String) {
+        val state = _explorerState.value
+        if (state.tabs.none { it.id == tabId }) return
+        _explorerState.update { cur ->
+            if (!cur.isSplitView) {
+                cur.copy(activeTabId = tabId, primaryTabId = tabId)
+            } else if (tabId == cur.primaryTabId || tabId == cur.secondaryTabId) {
+                cur.copy(activeTabId = tabId)
+            } else {
+                val replaceSecondary = cur.activeTabId == cur.secondaryTabId
+                cur.copy(
+                    activeTabId = tabId,
+                    primaryTabId = if (!replaceSecondary) tabId else cur.primaryTabId,
+                    secondaryTabId = if (replaceSecondary) tabId else cur.secondaryTabId
+                )
+            }
+        }
+        val chosen = _explorerState.value.tabs.firstOrNull { it.id == tabId }
+        if (chosen != null && chosen.entries.isEmpty() && !chosen.isStorageRootsView && !chosen.isLoading) {
+            loadTabDirectory(tabId)
+        }
+    }
+
+    fun focusPaneTab(tabId: String) {
+        if (_explorerState.value.tabs.any { it.id == tabId }) {
+            _explorerState.update { it.copy(activeTabId = tabId) }
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        val state = _explorerState.value
+        if (state.tabs.size <= 1) {
+            openDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH, tabId)
+            return
+        }
+        loadJobs.remove(tabId)?.cancel()
+        val removedIdx = state.tabs.indexOfFirst { it.id == tabId }.coerceAtLeast(0)
+        val remaining = state.tabs.filterNot { it.id == tabId }
+        val fallbackTab = remaining[removedIdx.coerceAtMost(remaining.lastIndex)]
+
+        val nextPrimary = if (state.primaryTabId == tabId) {
+            remaining.firstOrNull { it.id != state.secondaryTabId }?.id ?: fallbackTab.id
+        } else {
+            state.primaryTabId
+        }
+        val nextSecondary = when {
+            remaining.size < 2 -> null
+            state.secondaryTabId == tabId -> remaining.firstOrNull { it.id != nextPrimary }?.id
+            else -> state.secondaryTabId
+        }
+        val nextActive = when {
+            state.activeTabId != tabId -> state.activeTabId
+            else -> fallbackTab.id
+        }
+        val nextSplit = state.isSplitView && nextSecondary != null && nextPrimary != nextSecondary
+
+        _explorerState.update {
+            it.copy(
+                tabs = remaining,
+                activeTabId = nextActive,
+                primaryTabId = nextPrimary,
+                secondaryTabId = nextSecondary,
+                isSplitView = nextSplit
+            )
+        }
+        loadTabDirectory(nextActive)
+        if (nextSplit && nextSecondary != null && nextSecondary != nextActive) {
+            loadTabDirectory(nextSecondary)
+        }
+    }
+
+    fun toggleSplitView() {
+        val state = _explorerState.value
+        if (state.isSplitView) {
+            _explorerState.update { cur ->
+                cur.copy(
+                    isSplitView = false,
+                    primaryTabId = cur.activeTabId
+                )
+            }
+            return
+        }
+
+        if (state.tabs.size < 2) {
+            val secondDir = if (state.activeTab.isStorageRootsView) {
+                state.rootPath
+            } else {
+                state.activeTab.currentDirectory
+            }
+            val secondTab = ExplorerTabState(
+                id = "tab_${System.currentTimeMillis()}_split",
+                currentDirectory = secondDir,
+                sortOption = state.activeTab.sortOption,
+                viewMode = state.activeTab.viewMode
+            )
+            _explorerState.update { cur ->
+                cur.copy(
+                    tabs = cur.tabs + secondTab,
+                    primaryTabId = cur.activeTabId,
+                    secondaryTabId = secondTab.id,
+                    isSplitView = true
+                )
+            }
+            loadTabDirectory(secondTab.id)
+        } else {
+            val primaryId = state.activeTabId
+            val secondaryId = state.secondaryTabId?.takeIf { it != primaryId && state.tabs.any { t -> t.id == it } }
+                ?: state.tabs.first { it.id != primaryId }.id
+            _explorerState.update { cur ->
+                cur.copy(
+                    primaryTabId = primaryId,
+                    secondaryTabId = secondaryId,
+                    isSplitView = true
+                )
+            }
+            loadTabDirectory(primaryId)
+            loadTabDirectory(secondaryId)
+        }
     }
 
     fun refreshPermissionAndReload() {
@@ -250,7 +600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
         }
-        loadCurrentDirectory()
+        reloadVisibleTabs()
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -294,19 +644,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _editorState.update { it?.copy(showSymbolBar = enabled) }
     }
 
-    fun openDirectory(path: String) {
+    fun openDirectory(
+        path: String,
+        tabId: String = _explorerState.value.activeTabId
+    ) {
         if (path == StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH) {
             folderSizingJob?.cancel()
-            _explorerState.update {
+            updateTab(tabId) {
                 it.copy(
                     currentDirectory = StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH,
                     selectedPaths = emptySet(),
                     searchQuery = "",
+                    isSearchVisible = false,
                     isRecursiveSearch = false,
                     errorMessage = null
                 )
             }
-            loadCurrentDirectory()
+            loadTabDirectory(tabId)
             return
         }
         val target = File(path)
@@ -315,55 +669,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         prefs.lastDirectory = target.absolutePath
-        _explorerState.update {
+        updateTab(tabId) {
             it.copy(
                 currentDirectory = target.absolutePath,
                 selectedPaths = emptySet(),
                 searchQuery = if (it.isRecursiveSearch) "" else it.searchQuery,
+                isSearchVisible = if (it.isRecursiveSearch) false else it.isSearchVisible,
                 isRecursiveSearch = false,
                 errorMessage = null
             )
         }
-        loadCurrentDirectory()
+        loadTabDirectory(tabId)
     }
 
-    fun navigateUp(): Boolean {
+    fun navigateUp(tabId: String = _explorerState.value.activeTabId): Boolean {
         val state = _explorerState.value
-        if (state.isStorageRootsView) return false
+        val tab = state.tabs.firstOrNull { it.id == tabId } ?: return false
+        if (tab.isStorageRootsView) return false
 
-        val current = File(state.currentDirectory)
+        val current = File(tab.currentDirectory)
         val atKnownVolumeRoot = state.storageVolumes.any { it.path == current.absolutePath } ||
             current.absolutePath == state.rootPath
         if (atKnownVolumeRoot) {
-            openDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH)
+            openDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH, tabId)
             return true
         }
 
         val parent = current.parentFile
         if (parent != null && parent.canRead()) {
-            openDirectory(parent.absolutePath)
+            openDirectory(parent.absolutePath, tabId)
             return true
         }
 
-        openDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH)
+        openDirectory(StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH, tabId)
         return true
     }
 
     fun loadCurrentDirectory() {
-        loadJob?.cancel()
+        reloadVisibleTabs()
+    }
+
+    fun loadTabDirectory(tabId: String = _explorerState.value.activeTabId) {
+        loadJobs[tabId]?.cancel()
         folderSizingJob?.cancel()
-        loadJob = viewModelScope.launch {
+        loadJobs[tabId] = viewModelScope.launch {
             val state = _explorerState.value
-            if (state.isStorageRootsView) {
-                _explorerState.update {
+            val tab = state.tabs.firstOrNull { it.id == tabId } ?: return@launch
+            if (tab.isStorageRootsView) {
+                updateTab(tabId) {
                     it.copy(isLoading = true, canNavigateUp = false, errorMessage = null)
                 }
                 val volumes = withContext(Dispatchers.IO) {
                     StorageHelper.getStorageVolumes(getApplication())
                 }
-                _explorerState.update {
+                _explorerState.update { cur ->
+                    cur.copy(storageVolumes = volumes)
+                }
+                updateTab(tabId) {
                     it.copy(
-                        storageVolumes = volumes,
                         entries = emptyList(),
                         currentVolumeStats = null,
                         isLoading = false,
@@ -374,8 +737,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val dir = File(state.currentDirectory)
-            _explorerState.update {
+            val dir = File(tab.currentDirectory)
+            updateTab(tabId) {
                 it.copy(isLoading = true, canNavigateUp = true, errorMessage = null)
             }
 
@@ -387,23 +750,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.storageVolumes
                 }
                 val diskStats = StorageHelper.readStatFs(dir.absolutePath)
-                val listResult = if (state.isRecursiveSearch && state.searchQuery.isNotBlank()) {
+                val listResult = if (tab.isRecursiveSearch && tab.searchQuery.isNotBlank()) {
                     delay(180)
                     FileRepository.searchRecursive(
                         rootDirectory = dir,
-                        query = state.searchQuery,
+                        query = tab.searchQuery,
                         showHidden = state.showHidden,
-                        sortOption = state.sortOption,
-                        filter = state.filter,
+                        sortOption = tab.sortOption,
+                        filter = tab.filter,
                         folderSizes = folderSizeMap
                     )
                 } else {
                     FileRepository.listDirectory(
                         directory = dir,
                         showHidden = state.showHidden,
-                        sortOption = state.sortOption,
-                        filter = state.filter,
-                        query = state.searchQuery,
+                        sortOption = tab.sortOption,
+                        filter = tab.filter,
+                        query = tab.searchQuery,
                         folderSizes = folderSizeMap
                     )
                 }
@@ -411,11 +774,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val (volumes, diskStats, result) = resultPair
+            _explorerState.update { cur ->
+                if (cur.storageVolumes != volumes) cur.copy(storageVolumes = volumes) else cur
+            }
             result.fold(
                 onSuccess = { list ->
-                    _explorerState.update {
+                    updateTab(tabId) {
                         it.copy(
-                            storageVolumes = volumes,
                             currentVolumeStats = diskStats,
                             entries = list,
                             isLoading = false,
@@ -423,15 +788,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             canNavigateUp = true
                         )
                     }
-                    val currentSort = _explorerState.value.sortOption
+                    val currentSort = _explorerState.value.tabs.firstOrNull { it.id == tabId }?.sortOption
                     if (currentSort == SortOption.SIZE_DESC || currentSort == SortOption.SIZE_ASC) {
-                        computeVisibleFolderSizes(list)
+                        computeVisibleFolderSizes(list, tabId = tabId)
                     }
                 },
                 onFailure = { err ->
-                    _explorerState.update {
+                    updateTab(tabId) {
                         it.copy(
-                            storageVolumes = volumes,
                             currentVolumeStats = diskStats,
                             entries = emptyList(),
                             isLoading = false,
@@ -444,21 +808,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshCurrentDirectory() {
+    fun refreshCurrentDirectory(tabId: String = _explorerState.value.activeTabId) {
         _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
-        loadCurrentDirectory()
+        loadTabDirectory(tabId)
     }
 
-    fun calculateAllVisibleFolderSizes() {
-        val list = _explorerState.value.entries
+    fun calculateAllVisibleFolderSizes(tabId: String = _explorerState.value.activeTabId) {
+        val list = _explorerState.value.tabs.firstOrNull { it.id == tabId }?.entries.orEmpty()
         if (list.any { it.isDirectory }) {
-            computeVisibleFolderSizes(list, forceRecompute = true)
+            computeVisibleFolderSizes(list, forceRecompute = true, tabId = tabId)
         }
     }
 
     private fun computeVisibleFolderSizes(
         entries: List<FileEntry>,
-        forceRecompute: Boolean = false
+        forceRecompute: Boolean = false,
+        tabId: String = _explorerState.value.activeTabId
     ) {
         val dirsToMeasure = entries.filter { it.isDirectory && it.canRead }
         if (dirsToMeasure.isEmpty()) return
@@ -471,7 +836,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 dirsToMeasure.filter { it.path !in _explorerState.value.folderStatsCache }
             }
             if (missing.isEmpty()) {
-                resortWithCachedFolderSizes()
+                resortWithCachedFolderSizes(tabId)
                 return@launch
             }
             _explorerState.update { cur ->
@@ -488,77 +853,134 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cur.folderStatsCache
                     }
                     val sizeMap = newCache.mapValues { it.value.totalSizeBytes }
-                    val resorted = if (cur.sortOption == SortOption.SIZE_DESC || cur.sortOption == SortOption.SIZE_ASC) {
-                        FileRepository.sortEntries(cur.entries, cur.sortOption, sizeMap)
-                    } else {
-                        cur.entries
+                    val updatedTabs = cur.tabs.map { t ->
+                        if (t.id == tabId && (t.sortOption == SortOption.SIZE_DESC || t.sortOption == SortOption.SIZE_ASC)) {
+                            t.copy(entries = FileRepository.sortEntries(t.entries, t.sortOption, sizeMap))
+                        } else {
+                            t
+                        }
                     }
                     cur.copy(
                         folderStatsCache = newCache,
                         loadingFolderStatsPaths = cur.loadingFolderStatsPaths - dirEntry.path,
-                        entries = resorted
+                        tabs = updatedTabs
                     )
                 }
             }
         }
     }
 
-    private fun resortWithCachedFolderSizes() {
+    private fun resortWithCachedFolderSizes(tabId: String = _explorerState.value.activeTabId) {
         _explorerState.update { cur ->
             val sizeMap = cur.folderStatsCache.mapValues { it.value.totalSizeBytes }
-            cur.copy(entries = FileRepository.sortEntries(cur.entries, cur.sortOption, sizeMap))
+            val updatedTabs = cur.tabs.map { t ->
+                if (t.id == tabId) {
+                    t.copy(entries = FileRepository.sortEntries(t.entries, t.sortOption, sizeMap))
+                } else {
+                    t
+                }
+            }
+            cur.copy(tabs = updatedTabs)
         }
     }
 
     fun toggleShowHidden() {
         val next = !_explorerState.value.showHidden
         prefs.showHiddenFiles = next
-        _explorerState.update { it.copy(showHidden = next, selectedPaths = emptySet()) }
-        loadCurrentDirectory()
+        _explorerState.update { state ->
+            state.copy(
+                showHidden = next,
+                tabs = state.tabs.map { it.copy(selectedPaths = emptySet()) }
+            )
+        }
+        reloadVisibleTabs()
     }
 
-    fun setSortOption(option: SortOption) {
+    fun setSortOption(
+        option: SortOption,
+        tabId: String = _explorerState.value.activeTabId
+    ) {
         prefs.sortOption = option
-        _explorerState.update { it.copy(sortOption = option) }
-        loadCurrentDirectory()
+        updateTab(tabId) { it.copy(sortOption = option) }
+        loadTabDirectory(tabId)
     }
 
-    fun setFilter(filter: FileFilter) {
-        _explorerState.update { it.copy(filter = filter, selectedPaths = emptySet()) }
-        loadCurrentDirectory()
+    fun setFilter(
+        filter: FileFilter,
+        tabId: String = _explorerState.value.activeTabId
+    ) {
+        updateTab(tabId) { it.copy(filter = filter, selectedPaths = emptySet()) }
+        loadTabDirectory(tabId)
     }
 
-    fun setSearchQuery(query: String) {
-        _explorerState.update { it.copy(searchQuery = query) }
-        loadCurrentDirectory()
-    }
-
-    fun toggleRecursiveSearch() {
-        _explorerState.update { it.copy(isRecursiveSearch = !it.isRecursiveSearch) }
-        if (_explorerState.value.searchQuery.isNotBlank()) {
-            loadCurrentDirectory()
+    fun toggleViewMode(tabId: String = _explorerState.value.activeTabId) {
+        val currentMode = _explorerState.value.tabs.firstOrNull { it.id == tabId }?.viewMode
+            ?: ExplorerViewMode.LIST
+        val nextMode = if (currentMode == ExplorerViewMode.LIST) {
+            ExplorerViewMode.GRID
+        } else {
+            ExplorerViewMode.LIST
         }
+        prefs.explorerViewMode = nextMode
+        updateTab(tabId) { it.copy(viewMode = nextMode) }
     }
 
-    fun toggleSelection(path: String) {
-        _explorerState.update { state ->
-            val next = if (path in state.selectedPaths) {
-                state.selectedPaths - path
+    fun setSearchVisible(
+        visible: Boolean,
+        tabId: String = _explorerState.value.activeTabId
+    ) {
+        val wasNonEmpty = _explorerState.value.tabs.firstOrNull { it.id == tabId }?.searchQuery?.isNotEmpty() == true
+        updateTab(tabId) {
+            if (!visible) {
+                it.copy(isSearchVisible = false, searchQuery = "", isRecursiveSearch = false)
             } else {
-                state.selectedPaths + path
+                it.copy(isSearchVisible = true)
             }
-            state.copy(selectedPaths = next)
+        }
+        if (!visible && wasNonEmpty) {
+            loadTabDirectory(tabId)
         }
     }
 
-    fun selectAllVisible() {
-        _explorerState.update { state ->
-            state.copy(selectedPaths = state.entries.map { it.path }.toSet())
+    fun setSearchQuery(
+        query: String,
+        tabId: String = _explorerState.value.activeTabId
+    ) {
+        updateTab(tabId) { it.copy(searchQuery = query) }
+        loadTabDirectory(tabId)
+    }
+
+    fun toggleRecursiveSearch(tabId: String = _explorerState.value.activeTabId) {
+        updateTab(tabId) { it.copy(isRecursiveSearch = !it.isRecursiveSearch) }
+        if (_explorerState.value.tabs.firstOrNull { it.id == tabId }?.searchQuery?.isNotBlank() == true) {
+            loadTabDirectory(tabId)
         }
     }
 
-    fun clearSelection() {
-        _explorerState.update { it.copy(selectedPaths = emptySet()) }
+    fun toggleSelection(
+        path: String,
+        tabId: String = _explorerState.value.activeTabId
+    ) {
+        updateTab(tabId) { tab ->
+            val next = if (path in tab.selectedPaths) {
+                tab.selectedPaths - path
+            } else {
+                tab.selectedPaths + path
+            }
+            tab.copy(selectedPaths = next)
+        }
+    }
+
+    fun selectAllVisible(tabId: String = _explorerState.value.activeTabId) {
+        val isPicker = _explorerState.value.pickerConfig != null
+        updateTab(tabId) { tab ->
+            val targets = if (isPicker) tab.entries.filter { !it.isDirectory } else tab.entries
+            tab.copy(selectedPaths = targets.map { it.path }.toSet())
+        }
+    }
+
+    fun clearSelection(tabId: String = _explorerState.value.activeTabId) {
+        updateTab(tabId) { it.copy(selectedPaths = emptySet()) }
     }
 
     fun createNewFile(name: String, openAfterCreate: Boolean = true) {
@@ -573,7 +995,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         prefs.showHiddenFiles = true
                         _explorerState.update { it.copy(showHidden = true) }
                     }
-                    loadCurrentDirectory()
+                    reloadVisibleTabs()
                     emitMessage("Создан файл «${created.name}»")
                     if (openAfterCreate) {
                         openFileInEditor(created.absolutePath)
@@ -605,9 +1027,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _explorerState.update { it.copy(showHidden = true) }
                     }
                     _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
-                    if (parentPath == _explorerState.value.currentDirectory) {
-                        loadCurrentDirectory()
-                    }
+                    reloadVisibleTabs()
                     emitMessage("Создана папка «${created.name}»")
                     onCreated?.invoke(created.absolutePath)
                 },
@@ -623,8 +1043,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.fold(
                 onSuccess = { renamed ->
-                    _explorerState.update { it.copy(selectedPaths = emptySet(), folderStatsCache = emptyMap()) }
-                    loadCurrentDirectory()
+                    _explorerState.update { state ->
+                        state.copy(
+                            folderStatsCache = emptyMap(),
+                            tabs = state.tabs.map { it.copy(selectedPaths = emptySet()) }
+                        )
+                    }
+                    reloadVisibleTabs()
                     emitMessage("Переименовано в «${renamed.name}»")
                 },
                 onFailure = { emitMessage(it.message ?: "Ошибка переименования") }
@@ -640,7 +1065,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.fold(
                 onSuccess = { copy ->
                     _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
-                    loadCurrentDirectory()
+                    reloadVisibleTabs()
                     emitMessage("Создана копия «${copy.name}»")
                 },
                 onFailure = { emitMessage(it.message ?: "Ошибка копирования") }
@@ -657,8 +1082,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.fold(
                 onSuccess = { count ->
-                    _explorerState.update { it.copy(selectedPaths = emptySet(), folderStatsCache = emptyMap()) }
-                    loadCurrentDirectory()
+                    _explorerState.update { state ->
+                        state.copy(
+                            folderStatsCache = emptyMap(),
+                            tabs = state.tabs.map { it.copy(selectedPaths = emptySet()) }
+                        )
+                    }
+                    reloadVisibleTabs()
                     emitMessage("Удалено объектов: $count")
                 },
                 onFailure = { emitMessage(it.message ?: "Ошибка удаления") }
@@ -666,21 +1096,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun copyToClipboard(paths: Collection<String>, operation: ClipboardOperation) {
+    fun copyToClipboard(
+        paths: Collection<String>,
+        operation: ClipboardOperation,
+        tabId: String = _explorerState.value.activeTabId
+    ) {
         if (paths.isEmpty()) return
-        val wasSearching = _explorerState.value.searchQuery.isNotEmpty() || _explorerState.value.isRecursiveSearch
-        _explorerState.update {
-            it.copy(
+        val tab = _explorerState.value.tabs.firstOrNull { it.id == tabId }
+        val wasSearching = tab != null && (tab.searchQuery.isNotEmpty() || tab.isRecursiveSearch)
+        _explorerState.update { state ->
+            state.copy(
                 clipboard = FileClipboard(paths.toList(), operation),
-                selectedPaths = emptySet(),
-                searchQuery = "",
-                isRecursiveSearch = false,
-                showPasteDestinationDialog = true
+                showPasteDestinationDialog = false,
+                tabs = state.tabs.map { t ->
+                    if (t.id == tabId) {
+                        t.copy(
+                            selectedPaths = emptySet(),
+                            searchQuery = "",
+                            isSearchVisible = false,
+                            isRecursiveSearch = false
+                        )
+                    } else {
+                        t.copy(selectedPaths = emptySet())
+                    }
+                }
             )
         }
         if (wasSearching) {
-            loadCurrentDirectory()
+            loadTabDirectory(tabId)
         }
+        val label = if (operation == ClipboardOperation.COPY) "Скопировано" else "К перемещению"
+        emitMessage("$label: ${paths.size}. Откройте нужную папку или вкладку и нажмите «Вставить».")
     }
 
     fun openPasteDestinationDialog() {
@@ -700,7 +1146,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _explorerState.value
         val clip = state.clipboard ?: return
         if (state.isPasting) return
-        val rawDest = targetDirectoryPath ?: state.currentDirectory
+        val rawDest = targetDirectoryPath ?: state.activeTab.currentDirectory
         if (rawDest == StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH) {
             emitMessage("Откройте накопитель или папку для вставки")
             return
@@ -725,7 +1171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             folderStatsCache = emptyMap()
                         )
                     }
-                    loadCurrentDirectory()
+                    reloadVisibleTabs()
                     val actionText = if (clip.operation == ClipboardOperation.COPY) "Скопировано" else "Перемещено"
                     val destName = destDir.name.ifBlank { destDir.absolutePath }
                     emitMessage("$actionText в «$destName» ($count)")
@@ -738,17 +1184,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleCurrentDirectoryBookmark() {
-        val currentPath = _explorerState.value.currentDirectory
+    fun toggleCurrentDirectoryBookmark(tabId: String = _explorerState.value.activeTabId) {
+        val tab = _explorerState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (tab.isStorageRootsView) return
+        toggleBookmark(path = tab.currentDirectory, isDirectory = true)
+    }
+
+    fun toggleBookmark(
+        path: String,
+        customName: String? = null,
+        isDirectory: Boolean? = null
+    ) {
         val existing = _explorerState.value.bookmarks
-        val updated = if (existing.any { it.path == currentPath }) {
-            existing.filterNot { it.path == currentPath }
+        val alreadyExists = existing.any { it.path == path }
+        val updated = if (alreadyExists) {
+            existing.filterNot { it.path == path }
         } else {
-            val name = File(currentPath).name.ifBlank { currentPath }
-            existing + BookmarkItem(name = name, path = currentPath)
+            val file = File(path)
+            val resolvedName = customName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: file.name.ifBlank { path }
+            val resolvedIsDir = isDirectory ?: file.isDirectory
+            existing + BookmarkItem(name = resolvedName, path = path, isDirectory = resolvedIsDir)
         }
         prefs.saveBookmarks(updated)
         _explorerState.update { it.copy(bookmarks = updated) }
+        val label = File(path).name.ifBlank { path }
+        emitMessage(if (alreadyExists) "Убрано из закладок: «$label»" else "Добавлено в закладки: «$label»")
+    }
+
+    fun renameBookmark(path: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        val updated = _explorerState.value.bookmarks.map {
+            if (it.path == path) it.copy(name = trimmed) else it
+        }
+        prefs.saveBookmarks(updated)
+        _explorerState.update { it.copy(bookmarks = updated) }
+        emitMessage("Закладка переименована в «$trimmed»")
     }
 
     fun removeBookmark(path: String) {
@@ -762,13 +1234,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _explorerState.update { it.copy(recentFiles = emptyList()) }
     }
 
-    fun onEntryClick(entry: FileEntry) {
-        if (_explorerState.value.selectedPaths.isNotEmpty()) {
-            toggleSelection(entry.path)
+    fun openBookmarkOrPath(path: String, tabId: String = _explorerState.value.activeTabId) {
+        val file = File(path)
+        if (!file.exists()) {
+            emitMessage("Объект больше не существует")
+            return
+        }
+        if (file.isDirectory) {
+            openDirectory(file.absolutePath, tabId)
+            return
+        }
+        val entry = FileRepository.toFileEntry(file)
+        if (entry.isImage) {
+            openImageViewer(entry.path, listOf(entry))
+        } else if (entry.isArchive && !entry.isApk) {
+            openArchiveViewer(entry.path)
+        } else {
+            openFileInEditor(entry.path)
+        }
+    }
+
+    fun onEntryClick(
+        entry: FileEntry,
+        tabId: String = _explorerState.value.activeTabId
+    ) {
+        val state = _explorerState.value
+        val tab = state.tabs.firstOrNull { it.id == tabId } ?: state.activeTab
+        if (tabId != state.activeTabId) {
+            _explorerState.update { it.copy(activeTabId = tabId) }
+        }
+
+        val picker = state.pickerConfig
+        if (picker != null) {
+            if (entry.isDirectory) {
+                openDirectory(entry.path, tabId)
+                return
+            }
+            if (picker.allowMultiple && tab.selectedPaths.isNotEmpty()) {
+                toggleSelection(entry.path, tabId)
+            } else {
+                _actionEvents.tryEmit(UiActionEvent.ReturnPickedFiles(listOf(entry.path)))
+            }
+            return
+        }
+
+        if (tab.selectedPaths.isNotEmpty()) {
+            toggleSelection(entry.path, tabId)
             return
         }
         if (entry.isDirectory) {
-            openDirectory(entry.path)
+            openDirectory(entry.path, tabId)
+            return
+        }
+        if (entry.isImage) {
+            openImageViewer(entry.path, tab.entries)
             return
         }
         val isLarge = entry.sizeBytes > FileRepository.MAX_RECOMMENDED_TEXT_BYTES
@@ -785,6 +1304,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else {
             openFileInEditor(entry.path)
+        }
+    }
+
+    fun openImageViewer(path: String, siblingEntries: List<FileEntry>) {
+        val imageList = siblingEntries.filter { !it.isDirectory && it.isImage }.map { it.path }
+        val resolved = if (path in imageList) imageList else listOf(path)
+        val idx = resolved.indexOf(path).coerceAtLeast(0)
+        prefs.recordRecentFile(File(path).name, path)
+        _explorerState.update { it.copy(recentFiles = prefs.getRecentFiles(), pendingOpenConfirm = null) }
+        _imageViewerState.value = ImageViewerUiState(
+            imagePaths = resolved,
+            currentIndex = idx
+        )
+    }
+
+    fun selectImageViewerIndex(index: Int) {
+        _imageViewerState.update { cur ->
+            if (cur == null || index !in cur.imagePaths.indices) cur
+            else cur.copy(currentIndex = index)
+        }
+    }
+
+    fun closeImageViewer() {
+        _imageViewerState.value = null
+    }
+
+    fun deleteImageInViewer(path: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FileRepository.deleteEntries(listOf(File(path)))
+            }
+            result.fold(
+                onSuccess = {
+                    val cur = _imageViewerState.value
+                    if (cur != null) {
+                        val remaining = cur.imagePaths.filterNot { it == path }
+                        if (remaining.isEmpty()) {
+                            _imageViewerState.value = null
+                        } else {
+                            _imageViewerState.value = ImageViewerUiState(
+                                imagePaths = remaining,
+                                currentIndex = cur.currentIndex.coerceIn(0, remaining.lastIndex)
+                            )
+                        }
+                    }
+                    _explorerState.update { it.copy(folderStatsCache = emptyMap()) }
+                    reloadVisibleTabs()
+                    emitMessage("Удалено: ${File(path).name}")
+                },
+                onFailure = { emitMessage(it.message ?: "Ошибка удаления") }
+            )
         }
     }
 
@@ -1987,8 +2557,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.fold(
                 onSuccess = { fileCount ->
-                    _explorerState.update {
-                        it.copy(selectedPaths = emptySet(), folderStatsCache = emptyMap())
+                    _explorerState.update { state ->
+                        state.copy(
+                            folderStatsCache = emptyMap(),
+                            tabs = state.tabs.map { it.copy(selectedPaths = emptySet()) }
+                        )
                     }
                     loadCurrentDirectory()
                     emitMessage("Создан архив «${targetZip.name}» ($fileCount файл.)")

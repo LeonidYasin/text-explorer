@@ -37,8 +37,15 @@ data class FileEntry(
     val isApk: Boolean = false,
     val isScript: Boolean = false,
     val isArchive: Boolean = false,
+    val isImage: Boolean = false,
+    val isVideo: Boolean = false,
     val itemCount: Int? = null
 )
+
+enum class ExplorerViewMode(val label: String) {
+    LIST("Список"),
+    GRID("Сетка")
+}
 
 data class FolderStats(
     val totalSizeBytes: Long,
@@ -65,7 +72,8 @@ data class FileClipboard(
 
 data class BookmarkItem(
     val name: String,
-    val path: String
+    val path: String,
+    val isDirectory: Boolean = true
 )
 
 data class RecentFileItem(

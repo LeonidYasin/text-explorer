@@ -31,12 +31,15 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -453,16 +456,19 @@ fun PendingOpenConfirmDialog(
 @Composable
 fun BookmarksAndRecentsSheet(
     currentDirectory: String,
+    isStorageRootsView: Boolean,
     bookmarks: List<BookmarkItem>,
     recentFiles: List<RecentFileItem>,
     onDismiss: () -> Unit,
-    onSelectDirectory: (String) -> Unit,
+    onSelectBookmark: (BookmarkItem) -> Unit,
     onSelectRecentFile: (String) -> Unit,
     onToggleCurrentBookmark: () -> Unit,
+    onRenameBookmark: (path: String, newName: String) -> Unit,
     onRemoveBookmark: (String) -> Unit,
     onClearRecents: () -> Unit
 ) {
     val isCurrentBookmarked = bookmarks.any { it.path == currentDirectory }
+    var renameTarget by remember { mutableStateOf<BookmarkItem?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         LazyColumn(
@@ -478,47 +484,71 @@ fun BookmarksAndRecentsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Закладки", style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = onToggleCurrentBookmark) {
-                        Icon(
-                            imageVector = if (isCurrentBookmarked) Icons.Default.BookmarkRemove else Icons.Default.BookmarkAdd,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isCurrentBookmarked) "Убрать текущую" else "Добавить текущую")
+                    Text("Закладки (${bookmarks.size})", style = MaterialTheme.typography.titleMedium)
+                    if (!isStorageRootsView) {
+                        TextButton(onClick = onToggleCurrentBookmark) {
+                            Icon(
+                                imageVector = if (isCurrentBookmarked) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isCurrentBookmarked) "Убрать текущую" else "Добавить текущую")
+                        }
                     }
                 }
             }
 
-            items(bookmarks, key = { "bm_${it.path}" }) { item ->
-                ListItem(
-                    headlineContent = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = {
-                        Text(
-                            item.path,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    },
-                    leadingContent = {
-                        Icon(
-                            imageVector = if (item.path == currentDirectory) Icons.Default.Bookmark else Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    },
-                    trailingContent = {
-                        IconButton(onClick = { onRemoveBookmark(item.path) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Удалить закладку")
+            if (bookmarks.isEmpty()) {
+                item {
+                    Text(
+                        text = "Закладок пока нет — нажмите ★ у текущей папки или выберите «В закладки» в меню ⋮",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            } else {
+                items(bookmarks, key = { "bm_${it.path}" }) { item ->
+                    val isCurrent = item.path == currentDirectory
+                    ListItem(
+                        headlineContent = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            Text(
+                                text = "${if (item.isDirectory) "Папка" else "Файл"} • ${item.path}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = when {
+                                    isCurrent -> Icons.Default.Star
+                                    item.isDirectory -> Icons.Default.Folder
+                                    else -> Icons.Default.Description
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingContent = {
+                            Row {
+                                IconButton(onClick = { renameTarget = item }) {
+                                    Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Переименовать закладку")
+                                }
+                                IconButton(onClick = { onRemoveBookmark(item.path) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Удалить закладку")
+                                }
+                            }
+                        },
+                        modifier = Modifier.clickable {
+                            onDismiss()
+                            onSelectBookmark(item)
                         }
-                    },
-                    modifier = Modifier.clickable {
-                        onDismiss()
-                        onSelectDirectory(item.path)
-                    }
-                )
+                    )
+                }
             }
 
             item {
@@ -575,6 +605,37 @@ fun BookmarksAndRecentsSheet(
                 }
             }
         }
+    }
+
+    renameTarget?.let { bm ->
+        var newTitle by remember(bm.path) { mutableStateOf(bm.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Название закладки") },
+            text = {
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    label = { Text("Название") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameBookmark(bm.path, newTitle)
+                        renameTarget = null
+                    },
+                    enabled = newTitle.trim().isNotEmpty()
+                ) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Отмена") }
+            }
+        )
     }
 }
 
@@ -633,16 +694,20 @@ fun HelpDialog(onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 HelpSection(
-                    title = "1. Скрытые файлы и навигация",
-                    body = "• Файлы и папки, начинающиеся с точки (.env, .gitignore, .config, .nomedia), показываются по умолчанию.\n" +
-                        "• Кнопка «глаз» в верхней панели включает/выключает показ скрытых объектов.\n" +
-                        "• Долгое нажатие на элемент включает мультивыделение (в шапке показывается суммарный размер)."
+                    title = "1. Вкладки, 2 окна, закладки и скрытые файлы",
+                    body = "• Скрытые файлы (.env, .gitignore, .config) видны по умолчанию.\n" +
+                        "• Сверху работают вкладки как в браузере («+», «Открыть в новой вкладке») и режим «2 окна» для копирования/перемещения между двумя открытыми папками.\n" +
+                        "• Нажмите ★ в строке пути или «В закладки» в меню ⋮ любой папки/файла, чтобы закрепить быстрый доступ."
                 )
                 HelpSection(
-                    title = "2. Диски, место и размер папок",
-                    body = "• Нажмите «↑» из «Памяти» (или «Диски» в пути), чтобы увидеть все накопители, общий объём, занятое и свободное место.\n" +
-                        "• При выборе сортировки «Размер (убыв./возр.)» или пункта «Подсчитать размеры папок» папки автоматически сортируются по размеру их содержимого.\n" +
-                        "• Также размер содержимого папки вычисляется при открытии её меню «⋮» или окна «Свойства»."
+                    title = "2. Системный выбор файлов в других приложениях",
+                    body = "• TextExplorer зарегистрирован в системном проводнике Android (DocumentsProvider) и как выборщик файлов (GET_CONTENT / OPEN_DOCUMENT / просмотр папок).\n" +
+                        "• В любом приложении при выборе файла нажмите ≡ в системном диалоге «Файлы» и выберите «TextExplorer • Память» или «TextExplorer • Закладки» (включая скрытые файлы)."
+                )
+                HelpSection(
+                    title = "3. Диски, миниатюры, сетка и просмотр фото",
+                    body = "• Нажмите «↑» из «Памяти» (или «Диски»), чтобы увидеть накопители, занятое и свободное место.\n" +
+                        "• Кнопка «Список / Сетка» переключает табличный вид и плитку с миниатюрами фото, видео и APK; нажатие на изображение открывает встроенный просмотрщик с зумом и поворотом."
                 )
                 HelpSection(
                     title = "3. Текстовый редактор",
@@ -896,7 +961,6 @@ private fun SettingSwitchRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PasteDestinationDialog(
     clipboard: FileClipboard,
@@ -911,6 +975,115 @@ fun PasteDestinationDialog(
     onBrowseInExplorer: () -> Unit,
     onCancelClipboard: () -> Unit
 ) {
+    val itemSummary = remember(clipboard) {
+        val firstName = clipboard.sourcePaths.firstOrNull()?.let { File(it).name } ?: ""
+        if (clipboard.sourcePaths.size == 1) "«$firstName»" else "${clipboard.sourcePaths.size} эл."
+    }
+
+    DirectoryTreePickerDialog(
+        stateKey = clipboard,
+        title = if (clipboard.operation == ClipboardOperation.COPY) "Куда скопировать" else "Куда переместить",
+        subtitle = itemSummary,
+        confirmLabel = "Вставить сюда",
+        secondaryLabel = "В проводнике",
+        cancelLabel = "Отмена",
+        initialDirectory = initialDirectory,
+        rootPath = rootPath,
+        showHidden = showHidden,
+        isBusy = isPasting,
+        storageVolumes = storageVolumes,
+        bookmarks = bookmarks,
+        highlightSourcePaths = clipboard.sourcePaths.toSet(),
+        extraValidator = { destFile ->
+            val destCanonical = runCatching { destFile.canonicalPath }.getOrDefault(destFile.absolutePath)
+            val selfConflict = clipboard.sourcePaths.any { srcPath ->
+                val srcFile = File(srcPath)
+                if (!srcFile.isDirectory) return@any false
+                val srcCanonical = runCatching { srcFile.canonicalPath }.getOrDefault(srcFile.absolutePath)
+                destCanonical == srcCanonical || destCanonical.startsWith("$srcCanonical${File.separator}")
+            }
+            val moveSameParent = clipboard.operation == ClipboardOperation.MOVE &&
+                clipboard.sourcePaths.all { srcPath ->
+                    val parentCanonical = runCatching { File(srcPath).parentFile?.canonicalPath }.getOrNull()
+                    parentCanonical == destCanonical
+                }
+            when {
+                selfConflict -> "Нельзя вставить папку внутрь самой себя"
+                moveSameParent -> "Файлы уже в этой папке — выберите другую"
+                else -> null
+            }
+        },
+        onConfirmDirectory = onPasteTo,
+        onSecondaryAction = onBrowseInExplorer,
+        onCancel = onCancelClipboard,
+        onCreateFolder = onCreateFolder
+    )
+}
+
+@Composable
+fun SaveIncomingShareDialog(
+    itemCount: Int,
+    hasSharedTextOnly: Boolean,
+    initialDirectory: String,
+    rootPath: String,
+    showHidden: Boolean,
+    isImporting: Boolean,
+    storageVolumes: List<StorageVolumeInfo>,
+    bookmarks: List<BookmarkItem>,
+    onSaveTo: (String) -> Unit,
+    onCreateFolder: (parentPath: String, name: String, onCreated: (String) -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val subtitle = if (hasSharedTextOnly) {
+        "Сохранить переданный текст как .txt файл"
+    } else {
+        "Файлов к сохранению: $itemCount"
+    }
+
+    DirectoryTreePickerDialog(
+        stateKey = "$itemCount:$hasSharedTextOnly",
+        title = "Сохранить в TextExplorer",
+        subtitle = subtitle,
+        confirmLabel = "Сохранить сюда",
+        secondaryLabel = null,
+        cancelLabel = "Отмена",
+        initialDirectory = initialDirectory,
+        rootPath = rootPath,
+        showHidden = showHidden,
+        isBusy = isImporting,
+        storageVolumes = storageVolumes,
+        bookmarks = bookmarks,
+        highlightSourcePaths = emptySet(),
+        extraValidator = { null },
+        onConfirmDirectory = onSaveTo,
+        onSecondaryAction = null,
+        onCancel = onDismiss,
+        onCreateFolder = onCreateFolder
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DirectoryTreePickerDialog(
+    stateKey: Any,
+    title: String,
+    subtitle: String,
+    confirmLabel: String,
+    secondaryLabel: String?,
+    cancelLabel: String,
+    initialDirectory: String,
+    rootPath: String,
+    showHidden: Boolean,
+    isBusy: Boolean,
+    storageVolumes: List<StorageVolumeInfo>,
+    bookmarks: List<BookmarkItem>,
+    highlightSourcePaths: Set<String>,
+    extraValidator: (File) -> String?,
+    onConfirmDirectory: (String) -> Unit,
+    onSecondaryAction: (() -> Unit)?,
+    onCancel: () -> Unit,
+    onCreateFolder: (parentPath: String, name: String, onCreated: (String) -> Unit) -> Unit
+) {
     val startDir = remember(initialDirectory, rootPath) {
         val candidate = File(initialDirectory)
         if (initialDirectory != StorageHelper.STORAGE_ROOTS_VIRTUAL_PATH && candidate.exists() && candidate.isDirectory) {
@@ -919,7 +1092,7 @@ fun PasteDestinationDialog(
             rootPath
         }
     }
-    var pickerDir by remember(clipboard) { mutableStateOf(startDir) }
+    var pickerDir by remember(stateKey) { mutableStateOf(startDir) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var subdirs by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var isLoadingDirs by remember { mutableStateOf(false) }
@@ -952,43 +1125,18 @@ fun PasteDestinationDialog(
         addIfDir("Память", rootPath)
         addIfDir("Download", File(rootPath, "Download").absolutePath)
         addIfDir("Documents", File(rootPath, "Documents").absolutePath)
-        bookmarks.forEach { bm -> addIfDir(bm.name, bm.path) }
+        bookmarks.filter { it.isDirectory }.forEach { bm -> addIfDir(bm.name, bm.path) }
         items
     }
 
-    val validationError = remember(pickerDir, clipboard) {
+    val validationError = remember(pickerDir, stateKey) {
         val destFile = File(pickerDir)
         if (!destFile.exists() || !destFile.isDirectory) {
             "Папка недоступна"
         } else if (!destFile.canWrite()) {
             "Нет прав на запись в эту папку"
         } else {
-            val destCanonical = runCatching { destFile.canonicalPath }.getOrDefault(destFile.absolutePath)
-            val selfConflict = clipboard.sourcePaths.any { srcPath ->
-                val srcFile = File(srcPath)
-                if (!srcFile.isDirectory) return@any false
-                val srcCanonical = runCatching { srcFile.canonicalPath }.getOrDefault(srcFile.absolutePath)
-                destCanonical == srcCanonical || destCanonical.startsWith("$srcCanonical${File.separator}")
-            }
-            val moveSameParent = clipboard.operation == ClipboardOperation.MOVE &&
-                clipboard.sourcePaths.all { srcPath ->
-                    val parentCanonical = runCatching { File(srcPath).parentFile?.canonicalPath }.getOrNull()
-                    parentCanonical == destCanonical
-                }
-            when {
-                selfConflict -> "Нельзя вставить папку внутрь самой себя"
-                moveSameParent -> "Файлы уже в этой папке — выберите другую"
-                else -> null
-            }
-        }
-    }
-
-    val itemSummary = remember(clipboard) {
-        val firstName = clipboard.sourcePaths.firstOrNull()?.let { File(it).name } ?: ""
-        if (clipboard.sourcePaths.size == 1) {
-            "«$firstName»"
-        } else {
-            "${clipboard.sourcePaths.size} эл."
+            extraValidator(destFile)
         }
     }
 
@@ -1007,20 +1155,16 @@ fun PasteDestinationDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onBrowseInExplorer,
+        onDismissRequest = onCancel,
         title = {
             Column {
                 Text(
-                    text = if (clipboard.operation == ClipboardOperation.COPY) {
-                        "Куда скопировать"
-                    } else {
-                        "Куда переместить"
-                    },
+                    text = title,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = itemSummary,
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
@@ -1071,7 +1215,7 @@ fun PasteDestinationDialog(
                                 pickerDir = it.absolutePath
                             }
                         },
-                        enabled = canGoUp && !isPasting,
+                        enabled = canGoUp && !isBusy,
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(Icons.Default.ArrowUpward, contentDescription = "Вверх", modifier = Modifier.size(18.dp))
@@ -1085,7 +1229,7 @@ fun PasteDestinationDialog(
                     )
                     IconButton(
                         onClick = { showCreateSubfolder = true },
-                        enabled = File(pickerDir).canWrite() && !isPasting,
+                        enabled = File(pickerDir).canWrite() && !isBusy,
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(Icons.Default.CreateNewFolder, contentDescription = "Новая папка", modifier = Modifier.size(18.dp))
@@ -1109,7 +1253,7 @@ fun PasteDestinationDialog(
                         }
                         subdirs.isEmpty() -> {
                             Text(
-                                text = "Нет вложенных папок — можно вставить сюда",
+                                text = "Нет вложенных папок — можно выбрать текущую",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
@@ -1121,11 +1265,11 @@ fun PasteDestinationDialog(
                         else -> {
                             LazyColumn(modifier = Modifier.fillMaxWidth()) {
                                 items(subdirs, key = { it.path }) { folder ->
-                                    val isSourceDir = folder.path in clipboard.sourcePaths
+                                    val isSourceDir = folder.path in highlightSourcePaths
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable(enabled = !isPasting) {
+                                            .clickable(enabled = !isBusy) {
                                                 pickerDir = folder.path
                                             }
                                             .padding(horizontal = 6.dp, vertical = 9.dp)
@@ -1185,24 +1329,26 @@ fun PasteDestinationDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     TextButton(
-                        onClick = onCancelClipboard,
-                        enabled = !isPasting
+                        onClick = onCancel,
+                        enabled = !isBusy
                     ) {
-                        Text("Отмена", maxLines = 1, softWrap = false)
+                        Text(cancelLabel, maxLines = 1, softWrap = false)
                     }
-                    OutlinedButton(
-                        onClick = onBrowseInExplorer,
-                        enabled = !isPasting
-                    ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("В проводнике", maxLines = 1, softWrap = false)
+                    if (secondaryLabel != null && onSecondaryAction != null) {
+                        OutlinedButton(
+                            onClick = onSecondaryAction,
+                            enabled = !isBusy
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(secondaryLabel, maxLines = 1, softWrap = false)
+                        }
                     }
                     Button(
-                        onClick = { onPasteTo(pickerDir) },
-                        enabled = validationError == null && !isPasting
+                        onClick = { onConfirmDirectory(pickerDir) },
+                        enabled = validationError == null && !isBusy
                     ) {
-                        if (isPasting) {
+                        if (isBusy) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp
@@ -1211,7 +1357,7 @@ fun PasteDestinationDialog(
                             Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                         Spacer(Modifier.width(6.dp))
-                        Text("Вставить сюда", maxLines = 1, softWrap = false)
+                        Text(confirmLabel, maxLines = 1, softWrap = false)
                     }
                 }
             }

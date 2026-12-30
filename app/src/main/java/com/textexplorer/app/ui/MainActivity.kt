@@ -1,6 +1,7 @@
 package com.textexplorer.app.ui
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -27,7 +28,9 @@ import com.textexplorer.app.ui.editor.EditorScreen
 import com.textexplorer.app.ui.explorer.ExplorerScreen
 import com.textexplorer.app.ui.terminal.TerminalScreen
 import com.textexplorer.app.ui.theme.TextExplorerTheme
+import com.textexplorer.app.ui.viewer.ImageViewerScreen
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -43,6 +46,7 @@ class MainActivity : ComponentActivity() {
             val editorState by viewModel.editorState.collectAsStateWithLifecycle()
             val terminalState by viewModel.terminalState.collectAsStateWithLifecycle()
             val archiveState by viewModel.archiveState.collectAsStateWithLifecycle()
+            val imageViewerState by viewModel.imageViewerState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
             val context = LocalContext.current
@@ -84,6 +88,9 @@ class MainActivity : ComponentActivity() {
                         UiActionEvent.RequestTermuxPermission -> {
                             termuxPermissionLauncher.launch(TermuxHelper.TERMUX_RUN_COMMAND_PERMISSION)
                         }
+                        is UiActionEvent.ReturnPickedFiles -> {
+                            deliverPickedResult(event.paths)
+                        }
                     }
                 }
             }
@@ -95,6 +102,7 @@ class MainActivity : ComponentActivity() {
                 val activeTerminal = terminalState
                 val activeEditor = editorState
                 val activeArchive = archiveState
+                val activeImage = imageViewerState
                 when {
                     activeTerminal != null -> {
                         TerminalScreen(
@@ -172,6 +180,25 @@ class MainActivity : ComponentActivity() {
                             onExtractSelection = viewModel::extractSelectedArchiveEntries
                         )
                     }
+                    activeImage != null -> {
+                        ImageViewerScreen(
+                            state = activeImage,
+                            isBookmarked = explorerState.bookmarks.any { it.path == activeImage.currentPath },
+                            snackbarHostState = snackbarHostState,
+                            onClose = viewModel::closeImageViewer,
+                            onSelectIndex = viewModel::selectImageViewerIndex,
+                            onShare = { path ->
+                                StorageHelper.shareFile(context, File(path))
+                                    .onFailure {
+                                        scope.launch { snackbarHostState.showSnackbar("Не удалось поделиться") }
+                                    }
+                            },
+                            onOpenWithSystem = { path -> viewModel.openFileWithSystem(path, forceChooser = true) },
+                            onToggleBookmark = { path -> viewModel.toggleBookmark(path, isDirectory = false) },
+                            onOpenAsText = { path -> viewModel.openFileInEditor(path) },
+                            onDelete = viewModel::deleteImageInViewer
+                        )
+                    }
                     else -> {
                         ExplorerScreen(
                             state = explorerState,
@@ -194,13 +221,28 @@ class MainActivity : ComponentActivity() {
                             onToggleShowHidden = viewModel::toggleShowHidden,
                             onSetSortOption = viewModel::setSortOption,
                             onSetFilter = viewModel::setFilter,
+                            onToggleViewMode = viewModel::toggleViewMode,
+                            onSetSearchVisible = viewModel::setSearchVisible,
                             onSearchQueryChange = viewModel::setSearchQuery,
                             onToggleRecursiveSearch = viewModel::toggleRecursiveSearch,
+                            onOpenNewTab = viewModel::openNewTab,
+                            onSelectTab = viewModel::selectTab,
+                            onFocusPaneTab = viewModel::focusPaneTab,
+                            onCloseTab = viewModel::closeTab,
+                            onToggleSplitView = viewModel::toggleSplitView,
                             onEntryClick = viewModel::onEntryClick,
                             onOpenAsTextForce = { entry -> viewModel.openFileInEditor(entry.path) },
+                            onOpenImageViewer = viewModel::openImageViewer,
                             onToggleSelection = viewModel::toggleSelection,
                             onSelectAll = viewModel::selectAllVisible,
                             onClearSelection = viewModel::clearSelection,
+                            onConfirmPickedSelection = viewModel::confirmPickedSelection,
+                            onCancelPicker = {
+                                setResult(RESULT_CANCELED)
+                                finish()
+                            },
+                            onSaveIncomingShareTo = viewModel::saveIncomingShareToDirectory,
+                            onDismissIncomingShare = viewModel::dismissIncomingShare,
                             onCreateFile = { name -> viewModel.createNewFile(name, openAfterCreate = true) },
                             onCreateFolder = viewModel::createNewFolder,
                             onCreateFolderInDirectory = viewModel::createFolderInDirectory,
@@ -214,9 +256,13 @@ class MainActivity : ComponentActivity() {
                             onDismissPasteDestination = viewModel::dismissPasteDestinationDialog,
                             onClearClipboard = viewModel::clearClipboard,
                             onToggleCurrentBookmark = viewModel::toggleCurrentDirectoryBookmark,
+                            onToggleBookmark = { path, isDir ->
+                                viewModel.toggleBookmark(path = path, isDirectory = isDir)
+                            },
+                            onRenameBookmark = viewModel::renameBookmark,
                             onRemoveBookmark = viewModel::removeBookmark,
                             onClearRecents = viewModel::clearRecentFiles,
-                            onOpenRecentFile = { path -> viewModel.openFileInEditor(path) },
+                            onOpenBookmarkOrPath = viewModel::openBookmarkOrPath,
                             onSetThemeMode = viewModel::setThemeMode,
                             onSetUiFontScale = viewModel::setUiFontScale,
                             onSetEditorFontSizeSp = viewModel::setEditorFontSizeSp,
@@ -258,9 +304,95 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         val action = intent?.action ?: return
-        if (action == Intent.ACTION_VIEW || action == Intent.ACTION_EDIT) {
-            val uri = intent.data ?: return
-            viewModel.openExternalUri(uri)
+        when (action) {
+            Intent.ACTION_GET_CONTENT,
+            Intent.ACTION_OPEN_DOCUMENT,
+            Intent.ACTION_PICK -> {
+                val allowMultiple = intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+                val mime = intent.type ?: "*/*"
+                viewModel.setPickerConfig(PickerConfig(allowMultiple = allowMultiple, mimeFilter = mime))
+            }
+            Intent.ACTION_SEND -> {
+                viewModel.setPickerConfig(null)
+                val streamUri = parcelableExtra<Uri>(intent, Intent.EXTRA_STREAM)
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                val uris = listOfNotNull(streamUri)
+                viewModel.startIncomingShare(uris, sharedText)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                viewModel.setPickerConfig(null)
+                val uris = parcelableArrayListExtra<Uri>(intent, Intent.EXTRA_STREAM).orEmpty()
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                viewModel.startIncomingShare(uris, sharedText)
+            }
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> {
+                viewModel.setPickerConfig(null)
+                val uri = intent.data ?: return
+                val mime = intent.type.orEmpty().lowercase()
+                val resolvedFolder = StorageHelper.resolveFolderUriToPath(this, uri)
+                if (resolvedFolder != null ||
+                    mime in setOf("resource/folder", "vnd.android.document/directory", "inode/directory")
+                ) {
+                    if (resolvedFolder != null) {
+                        viewModel.openDirectory(resolvedFolder)
+                    }
+                } else {
+                    viewModel.openExternalUri(uri)
+                }
+            }
+            else -> {
+                viewModel.setPickerConfig(null)
+            }
+        }
+    }
+
+    private fun deliverPickedResult(paths: List<String>) {
+        val files = paths.map { File(it) }.filter { it.exists() && it.isFile }
+        if (files.isEmpty()) {
+            setResult(RESULT_CANCELED)
+            finish()
+            return
+        }
+        val uris = files.map { StorageHelper.getFileProviderUri(this, it) }
+        val resultIntent = Intent().apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (uris.size == 1) {
+                data = uris.first()
+                clipData = ClipData.newRawUri(files.first().name, uris.first())
+            } else {
+                var clip: ClipData? = null
+                uris.forEachIndexed { idx, uri ->
+                    if (clip == null) {
+                        clip = ClipData.newRawUri(files[idx].name, uri)
+                    } else {
+                        clip?.addItem(ClipData.Item(uri))
+                    }
+                }
+                clipData = clip
+            }
+        }
+        setResult(RESULT_OK, resultIntent)
+        finish()
+    }
+
+    @Suppress("DEPRECATION")
+    private inline fun <reified T : android.os.Parcelable> parcelableExtra(intent: Intent, key: String): T? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(key, T::class.java)
+        } else {
+            intent.getParcelableExtra(key)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private inline fun <reified T : android.os.Parcelable> parcelableArrayListExtra(
+        intent: Intent,
+        key: String
+    ): ArrayList<T>? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(key, T::class.java)
+        } else {
+            intent.getParcelableArrayListExtra(key)
         }
     }
 }
